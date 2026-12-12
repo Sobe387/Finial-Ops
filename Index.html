@@ -1,0 +1,2650 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Housekeeping Ops Board</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body {
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: contain;
+    }
+    .safe-bottom {
+      padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem);
+    }
+    @keyframes flashLightGreen {
+      0%, 100% {
+        background-color: #f0fdf4;
+        border-color: #4ade80;
+      }
+      50% {
+        background-color: #bbf7d0;
+        border-color: #16a34a;
+      }
+    }
+    .flash-light-green {
+      animation: flashLightGreen 1.2s ease-in-out infinite;
+    }
+    @keyframes flashLightBlue {
+      0%, 100% {
+        background-color: #eff6ff;
+        border-color: #60a5fa;
+      }
+      50% {
+        background-color: #bfdbfe;
+        border-color: #2563eb;
+      }
+    }
+    .flash-light-blue {
+      animation: flashLightBlue 1.2s ease-in-out infinite;
+    }
+    @keyframes flashRed {
+      0%, 100% {
+        background-color: #fef2f2;
+        border-color: #f87171;
+      }
+      50% {
+        background-color: #fecaca;
+        border-color: #dc2626;
+      }
+    }
+    .flash-red {
+      animation: flashRed 1.15s ease-in-out infinite;
+    }
+    @media print {
+      body {
+        background: #ffffff !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .print-only {
+        display: block !important;
+      }
+      table {
+        page-break-inside: auto;
+      }
+      tr {
+        page-break-inside: avoid;
+        page-break-after: auto;
+      }
+    }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900 min-h-screen pb-24 font-sans">
+
+  <!-- Sticky Top Bar -->
+  <header class="no-print sticky top-0 z-30 bg-slate-900 text-white shadow-md">
+    <div class="max-w-3xl mx-auto px-3 py-2.5 flex items-center justify-between gap-2">
+      <div>
+        <div class="flex items-center gap-2">
+          <span id="syncDot" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+          <h1 class="font-bold text-base tracking-tight">Housekeeping Ops</h1>
+        </div>
+        <p id="headerSubtitle" class="text-[11px] text-slate-300"></p>
+      </div>
+
+      <div class="flex items-center gap-1.5">
+        <button id="clearDayBtn" onclick="clearDay()"
+          class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg">
+          Clear Day
+        </button>
+        <button id="eodBtn" onclick="openEODReport()"
+          class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg">
+          EOD Report
+        </button>
+        <label for="userSwitcher" class="sr-only">Active User</label>
+        <select id="userSwitcher" onchange="switchUser(this.value)"
+          class="bg-slate-800 text-white text-xs font-medium border border-slate-600 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-400">
+        </select>
+      </div>
+    </div>
+
+    <!-- Summary Strip -->
+    <div id="summaryBar" class="max-w-3xl mx-auto px-3 pb-2 flex items-center justify-between gap-2 text-[11px] overflow-x-auto"></div>
+  </header>
+
+  <!-- Toast Banner -->
+  <div id="toastBanner"
+    class="no-print hidden fixed top-20 left-1/2 -translate-x-1/2 z-40 max-w-md w-[92%] bg-slate-900 text-white text-xs font-semibold px-3.5 py-2.5 rounded-xl shadow-lg text-center">
+  </div>
+
+  <!-- Main Content -->
+  <main id="appMain" class="no-print max-w-3xl mx-auto px-3 py-3 space-y-4"></main>
+
+  <!-- Bottom Navigation -->
+  <nav class="no-print fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 shadow-lg safe-bottom">
+    <div id="bottomNav" class="max-w-3xl mx-auto grid text-xs font-semibold"></div>
+  </nav>
+
+  <!-- Modal -->
+  <div id="modalRoot"
+    class="no-print fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="modalPanel"
+      class="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[90vh] overflow-y-auto p-4 space-y-3">
+    </div>
+  </div>
+
+  <!-- Printable EOD Report -->
+  <div id="printReport" class="hidden print-only p-6 text-slate-900 bg-white max-w-4xl mx-auto"></div>
+
+  <script>
+    const SUPABASE_URL = 'https://jiizuoduevvdotrqdvif.supabase.co';
+    const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_m_wt6p-oO4XbmUBTLUHGiQ_qY9823-9';
+    const BOARD_ROW_ID = 'default';
+    const STORAGE_KEY = 'hk_ops_board_v10';
+    const DEVICE_USER_KEY = 'hk_ops_device_user_v1';
+
+    const STAFF_ROLES = ['Cleaner', 'Inspector', 'Support', 'Superuser'];
+    const INSPECTOR_TURNOVER_STATUSES = ['DUE', 'V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO', 'Rolled', 'OOO'];
+    const CLEANER_TURNOVER_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO'];
+    const SUPPORT_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'ARC'];
+    const STAYOVER_STATUSES = ['DND', 'N/S'];
+    const LCO_TIMES = ['11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM', '3:00 PM'];
+
+    function createInitialState() {
+      return {
+        currentUserId: 'u_inspector',
+        activeTab: 'board', // 'my_tasks' | 'board' | 'completed' | 'manage'
+        modName: 'Bri Holloway',
+        users: [
+          { id: 'u_superuser', name: 'Superuser', role: 'Superuser', active: true },
+          { id: 'u_inspector', name: 'Baron', role: 'Inspector', active: true },
+          { id: 'u_support', name: 'Jordan Vance', role: 'Support', active: true },
+          { id: 'u_cleaner_1', name: 'Crystal Johnson', role: 'Cleaner', active: true },
+          { id: 'u_cleaner_2', name: 'MJ Webb', role: 'Cleaner', active: true }
+        ],
+        rooms: [
+          { id: 'r_101', number: '101', type: 'King Bay', location: '3rd Floor', priorityRoom: true },
+          { id: 'r_102', number: '102', type: 'Double Queen', location: '1st Floor', priorityRoom: false },
+          { id: 'r_202', number: '202', type: 'King Suite', location: '2nd Floor', priorityRoom: false },
+          { id: 'r_204', number: '204', type: 'King Bay', location: '2nd Floor', priorityRoom: false },
+          { id: 'r_305', number: '305', type: 'Corner Suite', location: '3rd Floor', priorityRoom: false }
+        ],
+        assignments: [
+          {
+            id: 'a_1', roomId: 'r_101', sectionType: 'Turnover',
+            priority: true, vip: true, deepClean: true, fullClean: false, sheetsChanged: false, ooo: false,
+            status: 'DUE', assignedTo: 'u_cleaner_1', everAssigned: true,
+            lcoTime: '', dndVerifiedAt: null,
+            note: '', cleanedBy: '', inspectedBy: '',
+            vcAt: null, viAt: null, inspectorCompleted: false,
+            rejected: false, rejectedReason: '',
+            prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+            prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+            tasks: [
+              { id: 't_1', text: 'Scrub shower & polish chrome', done: false },
+              { id: 't_2', text: 'Restock coffee & vanity tray', done: false }
+            ]
+          },
+          {
+            id: 'a_2', roomId: 'r_102', sectionType: 'Turnover',
+            priority: false, vip: false, deepClean: false, fullClean: false, sheetsChanged: false, ooo: false,
+            status: 'Stripped', assignedTo: 'u_cleaner_1', everAssigned: true,
+            lcoTime: '', dndVerifiedAt: null,
+            note: '', cleanedBy: '', inspectedBy: '',
+            vcAt: null, viAt: null, inspectorCompleted: false,
+            rejected: false, rejectedReason: '',
+            prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+            prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+            tasks: []
+          },
+          {
+            id: 'a_3', roomId: 'r_202', sectionType: 'Turnover',
+            priority: false, vip: false, deepClean: false, fullClean: false, sheetsChanged: false, ooo: false,
+            status: 'V/C', assignedTo: 'u_cleaner_2', everAssigned: true,
+            lcoTime: '', dndVerifiedAt: null,
+            note: '', cleanedBy: 'MJ Webb', inspectedBy: '',
+            vcAt: '10:15 AM', viAt: null, inspectorCompleted: false,
+            rejected: false, rejectedReason: '',
+            prevStatus: 'DUE', prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+            prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+            tasks: []
+          },
+          {
+            id: 'a_4', roomId: 'r_204', sectionType: 'Stayover',
+            priority: false, vip: true, deepClean: false, fullClean: true, sheetsChanged: false, ooo: false,
+            status: null, assignedTo: 'u_cleaner_1', everAssigned: true,
+            lcoTime: '', dndVerifiedAt: null,
+            note: '', cleanedBy: '', inspectedBy: '',
+            vcAt: null, viAt: null, inspectorCompleted: false,
+            rejected: false, rejectedReason: '',
+            prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+            prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+            tasks: [
+              { id: 't_3', text: 'Full linen & towel refresh', done: false }
+            ]
+          },
+          {
+            id: 'a_5', roomId: 'r_305', sectionType: 'Stayover',
+            priority: false, vip: false, deepClean: false, fullClean: false, sheetsChanged: false, ooo: false,
+            status: 'DND', assignedTo: 'u_cleaner_2', everAssigned: true,
+            lcoTime: '', dndVerifiedAt: null,
+            note: '', cleanedBy: '', inspectedBy: '',
+            vcAt: null, viAt: null, inspectorCompleted: false,
+            rejected: false, rejectedReason: '',
+            prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+            prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+            tasks: []
+          }
+        ],
+        standaloneTasks: [
+          {
+            id: 'st_1', title: 'Restock 2nd Floor linen closet',
+            assignedTo: 'u_cleaner_1', done: false, completedAt: null, completedBy: ''
+          },
+          {
+            id: 'st_2', title: 'Empty 3rd Floor hallway trash bins',
+            assignedTo: 'u_inspector', done: false, completedAt: null, completedBy: ''
+          }
+        ]
+      };
+    }
+
+    function getDeviceUserId() {
+      try {
+        return localStorage.getItem(DEVICE_USER_KEY) || '';
+      } catch {
+        return '';
+      }
+    }
+
+    function setDeviceUserId(userId) {
+      try {
+        if (userId) localStorage.setItem(DEVICE_USER_KEY, userId);
+      } catch {}
+    }
+
+    function normalizeState(parsed) {
+      const fallback = createInitialState();
+      const merged = { ...fallback, ...(parsed || {}) };
+      merged.users = (Array.isArray(parsed?.users) && parsed.users.length ? parsed.users : fallback.users).map(u => ({
+        ...u,
+        role: STAFF_ROLES.includes(u.role) ? u.role : 'Cleaner',
+        active: u.active !== false
+      }));
+      merged.assignments = (merged.assignments || []).map(a => ({
+        sheetsChanged: false,
+        ooo: a.status === 'OOO' ? true : Boolean(a.ooo),
+        status: a.status === 'OOO' ? (a.assignedTo ? 'DUE' : 'V/D') : a.status,
+        ...a,
+        ...(a.status === 'OOO' ? { ooo: true, status: a.assignedTo ? 'DUE' : 'V/D' } : {})
+      }));
+
+      const deviceUser = getDeviceUserId();
+      const candidateId = deviceUser || merged.currentUserId;
+      const validUser = merged.users.find(u => u.id === candidateId && u.active !== false)
+        || merged.users.find(u => u.active !== false)
+        || merged.users[0];
+      merged.currentUserId = validUser ? validUser.id : fallback.currentUserId;
+      setDeviceUserId(merged.currentUserId);
+      return merged;
+    }
+
+    let state = loadState();
+    let expandedIds = new Set();
+    let inspectorCleanerFilter = 'all';
+    let toastTimer = null;
+    let supabaseClient = null;
+    let syncStatus = 'local'; // 'local' | 'connecting' | 'live' | 'error'
+    let applyingRemoteState = false;
+
+    const noteDrafts = new Map();
+    const noteSaveTimers = new Map();
+    let lastLocalEditAt = 0;
+
+    function isUserActivelyTypingNote() {
+      const active = document.activeElement;
+      if (!active || !active.dataset || active.dataset.noteInput !== 'true') return false;
+      return true;
+    }
+
+    function isSupabaseConfigured() {
+      return Boolean(
+        window.supabase &&
+        SUPABASE_URL &&
+        !SUPABASE_URL.includes('YOUR_PROJECT_REF') &&
+        SUPABASE_PUBLISHABLE_KEY &&
+        !SUPABASE_PUBLISHABLE_KEY.includes('YOUR_KEY')
+      );
+    }
+
+    function updateSyncIndicator() {
+      const dot = document.getElementById('syncDot');
+      if (!dot) return;
+      dot.className = 'inline-block w-2.5 h-2.5 rounded-full ' + (
+        syncStatus === 'live' ? 'bg-emerald-400'
+        : syncStatus === 'connecting' ? 'bg-sky-400'
+        : syncStatus === 'error' ? 'bg-red-500'
+        : 'bg-amber-400'
+      );
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return createInitialState();
+        return normalizeState(JSON.parse(raw));
+      } catch {
+        return createInitialState();
+      }
+    }
+
+    async function pushStateToSupabase() {
+      if (!supabaseClient || applyingRemoteState) return;
+      try {
+        const { error } = await supabaseClient
+          .from('hk_board_state')
+          .upsert({
+            id: BOARD_ROW_ID,
+            payload: state,
+            updated_at: new Date().toISOString()
+          });
+        if (error) {
+          syncStatus = 'error';
+          updateSyncIndicator();
+        } else {
+          syncStatus = 'live';
+          updateSyncIndicator();
+        }
+      } catch {
+        syncStatus = 'error';
+        updateSyncIndicator();
+      }
+    }
+
+    function saveState() {
+      lastLocalEditAt = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      pushStateToSupabase();
+    }
+
+    function applyIncomingRemotePayload(incomingPayload) {
+      if (!incomingPayload) return;
+      const deviceUserId = getDeviceUserId() || state.currentUserId;
+      const activeTab = state.activeTab;
+
+      const typingId = isUserActivelyTypingNote() ? document.activeElement.dataset.assignmentId : null;
+      const typingVal = typingId ? document.activeElement.value : null;
+
+      applyingRemoteState = true;
+      state = normalizeState(incomingPayload);
+      if (deviceUserId && state.users.some(u => u.id === deviceUserId && u.active !== false)) {
+        state.currentUserId = deviceUserId;
+      }
+      if (activeTab) state.activeTab = activeTab;
+
+      if (typingId) {
+        const targetA = state.assignments.find(item => item.id === typingId);
+        if (targetA) {
+          targetA.note = typingVal;
+          noteDrafts.set(typingId, typingVal);
+        }
+      }
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      applyingRemoteState = false;
+      syncStatus = 'live';
+      updateSyncIndicator();
+
+      if (!isUserActivelyTypingNote()) {
+        render();
+      }
+    }
+
+    async function initSupabaseSync() {
+      if (!isSupabaseConfigured()) {
+        syncStatus = 'local';
+        updateSyncIndicator();
+        return;
+      }
+
+      syncStatus = 'connecting';
+      updateSyncIndicator();
+      supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+      try {
+        const { data, error } = await supabaseClient
+          .from('hk_board_state')
+          .select('payload')
+          .eq('id', BOARD_ROW_ID)
+          .maybeSingle();
+
+        if (error) {
+          syncStatus = 'error';
+          updateSyncIndicator();
+          return;
+        }
+
+        if (data && data.payload) {
+          applyIncomingRemotePayload(data.payload);
+        } else {
+          await pushStateToSupabase();
+        }
+
+        syncStatus = 'live';
+        updateSyncIndicator();
+
+        supabaseClient
+          .channel('hk_board_state_channel')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'hk_board_state', filter: `id=eq.${BOARD_ROW_ID}` },
+            (event) => {
+              const incomingPayload = event.new && event.new.payload;
+              if (!incomingPayload) return;
+              if (Date.now() - lastLocalEditAt < 350 && isUserActivelyTypingNote()) return;
+              applyIncomingRemotePayload(incomingPayload);
+            }
+          )
+          .subscribe();
+      } catch {
+        syncStatus = 'error';
+        updateSyncIndicator();
+      }
+    }
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function uid(prefix = 'id') {
+      return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    function nowTime() {
+      return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    function todayDateString() {
+      return new Date().toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toastBanner');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+    }
+
+    function getActiveUsers() {
+      const active = state.users.filter(u => u.active !== false);
+      return active.length ? active : state.users;
+    }
+
+    function getAssignableUsers(currentAssignedId = null) {
+      return state.users.filter(u => u.active !== false || u.id === currentAssignedId);
+    }
+
+    function getCurrentUser() {
+      const activeUsers = getActiveUsers();
+      return activeUsers.find(u => u.id === state.currentUserId)
+        || state.users.find(u => u.id === state.currentUserId)
+        || activeUsers[0];
+    }
+
+    function isInspectorOrSuperuser(user = getCurrentUser()) {
+      return user.role === 'Inspector' || user.role === 'Superuser';
+    }
+
+    function isSuperuser(user = getCurrentUser()) {
+      return user.role === 'Superuser';
+    }
+
+    function isSupport(user = getCurrentUser()) {
+      return user.role === 'Support';
+    }
+
+    function getRoom(roomId) {
+      return state.rooms.find(r => r.id === roomId);
+    }
+
+    function getUser(userId) {
+      return state.users.find(u => u.id === userId);
+    }
+
+    function hasEffectivePriority(a) {
+      const room = getRoom(a.roomId);
+      const roomDefaultPriority = Boolean(a.sectionType === 'Turnover' && room?.priorityRoom);
+      if (a.deepClean && !a.priority && roomDefaultPriority) {
+        return false;
+      }
+      return Boolean(a.priority || roomDefaultPriority);
+    }
+
+    function isPriorityRush(a) {
+      return Boolean(
+        hasEffectivePriority(a) &&
+        a.sectionType === 'Turnover' &&
+        !['V/I', 'Rolled'].includes(a.status) &&
+        !a.inspectorCompleted
+      );
+    }
+
+    function isTurnoverOrangeHighlight(a) {
+      return Boolean(
+        a.sectionType === 'Turnover' &&
+        (hasEffectivePriority(a) || a.vip) &&
+        !['V/I', 'Rolled'].includes(a.status) &&
+        !a.inspectorCompleted
+      );
+    }
+
+    function isDeepCleanPinkHighlight(a) {
+      if (!a.deepClean) return false;
+      if (a.priority || a.vip) return false;
+      return true;
+    }
+
+    function isTurnoverProgressYellowHighlight(a) {
+      return Boolean(
+        a.sectionType === 'Turnover' &&
+        ['V/D', 'Stripped', 'Bed/s Made'].includes(a.status) &&
+        !a.inspectorCompleted
+      );
+    }
+
+    function isAwaitingInspection(a) {
+      return a.sectionType === 'Turnover' && (a.status === 'V/C' || a.status === 'ARC') && !a.inspectorCompleted;
+    }
+
+    function hasOpenRoomTasks(a) {
+      return Boolean(a.tasks && a.tasks.some(t => !t.done));
+    }
+
+    function isCleanerMarkedDone(a) {
+      return Boolean(a.vcAt) || ['V/C', 'ARC', 'O/C', 'N/S'].includes(a.status);
+    }
+
+    function isStayoverCompletedAllViews(a) {
+      if (a.sectionType !== 'Stayover') return false;
+      return a.status === 'O/C' || a.status === 'N/S' || Boolean(a.dndVerifiedAt);
+    }
+
+    function isRoomCompletedState(a) {
+      return Boolean(a.inspectorCompleted || a.status === 'V/I' || a.status === 'Rolled' || isStayoverCompletedAllViews(a));
+    }
+
+    function isCompletedForUserQueue(a, user = getCurrentUser()) {
+      if (a.status === 'Rolled') return true;
+      if (a.sectionType === 'Stayover' && isStayoverCompletedAllViews(a)) return true;
+      if ((user.role === 'Cleaner' || user.role === 'Support') && a.sectionType === 'Turnover') {
+        return ['V/C', 'ARC', 'V/I', 'Rolled'].includes(a.status);
+      }
+      if (isInspectorOrSuperuser(user) && a.sectionType === 'Turnover') {
+        return Boolean(a.inspectorCompleted || a.status === 'V/I' || a.status === 'Rolled');
+      }
+      return false;
+    }
+
+    function hasMyTasksItems(user = getCurrentUser()) {
+      if (!isInspectorOrSuperuser(user) && !isSupport(user)) return false;
+      const myRooms = state.assignments.filter(a => a.assignedTo === user.id && !isCompletedForUserQueue(a, user));
+      const myTasks = state.standaloneTasks.filter(t => t.assignedTo === user.id && !t.done);
+      return myRooms.length > 0 || myTasks.length > 0;
+    }
+
+    function compareRoomNumOnly(a, b) {
+      const numA = getRoom(a.roomId)?.number || '';
+      const numB = getRoom(b.roomId)?.number || '';
+      return numA.localeCompare(numB, undefined, { numeric: true, sensitivity: 'base' });
+    }
+
+    function compareBoardRooms(a, b) {
+      const vcArcA = (a.status === 'V/C' || a.status === 'ARC') && !a.inspectorCompleted ? 0 : 1;
+      const vcArcB = (b.status === 'V/C' || b.status === 'ARC') && !b.inspectorCompleted ? 0 : 1;
+      if (vcArcA !== vcArcB) return vcArcA - vcArcB;
+
+      const rushA = isPriorityRush(a) ? 0 : 1;
+      const rushB = isPriorityRush(b) ? 0 : 1;
+      if (rushA !== rushB) return rushA - rushB;
+
+      return compareRoomNumOnly(a, b);
+    }
+
+    function snapshotBeforeChange(a) {
+      a.prevStatus = a.status;
+      a.prevVcAt = a.vcAt;
+      a.prevCleanedBy = a.cleanedBy;
+      a.prevInspectorCompleted = a.inspectorCompleted;
+      a.prevInspectedBy = a.inspectedBy;
+      a.prevViAt = a.viAt;
+      a.prevDndVerifiedAt = a.dndVerifiedAt;
+      a.prevPriority = a.priority;
+      a.prevVip = a.vip;
+      a.prevDeepClean = a.deepClean;
+      a.prevFullClean = a.fullClean;
+      a.prevSheetsChanged = a.sheetsChanged;
+    }
+
+    function toggleExpand(id) {
+      if (expandedIds.has(id)) {
+        expandedIds.delete(id);
+      } else {
+        expandedIds.add(id);
+      }
+      render();
+    }
+
+    function switchUser(userId) {
+      const chosen = state.users.find(u => u.id === userId && u.active !== false) || getActiveUsers()[0];
+      if (!chosen) return;
+      state.currentUserId = chosen.id;
+      setDeviceUserId(chosen.id);
+      expandedIds.clear();
+      inspectorCleanerFilter = 'all';
+
+      if (state.activeTab === 'manage' && !isInspectorOrSuperuser(chosen)) {
+        state.activeTab = 'board';
+      }
+      if (state.activeTab === 'completed' && isSupport(chosen)) {
+        state.activeTab = 'board';
+      }
+      if (state.activeTab === 'my_tasks' && !hasMyTasksItems(chosen)) {
+        state.activeTab = 'board';
+      }
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      render();
+      showToast(`Signed in as ${chosen.name} (${chosen.role})`);
+    }
+
+    function setInspectorCleanerFilter(val) {
+      inspectorCleanerFilter = val || 'all';
+      expandedIds.clear();
+      render();
+    }
+
+    function setTab(tab) {
+      state.activeTab = tab;
+      expandedIds.clear();
+      render();
+    }
+
+    function clearDay() {
+      if (!isInspectorOrSuperuser()) return;
+      if (!confirm('Clear Day? This will unassign all rooms and tasks and reset statuses for a fresh day.')) return;
+      state.assignments = [];
+      state.standaloneTasks = [];
+      noteDrafts.clear();
+      expandedIds.clear();
+      if (state.activeTab === 'my_tasks') state.activeTab = 'board';
+      saveState();
+      render();
+      showToast('Day cleared — nothing assigned.');
+    }
+
+    // --- Staff & Role Management (Superuser) ---
+    function openStaffModal(userId = null) {
+      if (!isSuperuser()) return;
+      const existing = userId ? getUser(userId) : null;
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">${existing ? 'Edit Staff Member' : 'Add Staff Member'}</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Full Name <span class="text-red-600">*</span></label>
+            <input id="staffNameInput" type="text" value="${esc(existing?.name || '')}" placeholder="e.g., Alex Morgan"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Role</label>
+            <select id="staffRoleSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              ${STAFF_ROLES.map(role => `
+                <option value="${role}" ${(existing?.role || 'Cleaner') === role ? 'selected' : ''}>${esc(role)}</option>
+              `).join('')}
+            </select>
+          </div>
+          <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+            <input id="staffActiveChk" type="checkbox" ${existing ? (existing.active !== false ? 'checked' : '') : 'checked'} class="w-4 h-4 rounded" />
+            <span>Active on Shift Roster</span>
+          </label>
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveStaffMember(${existing ? `'${existing.id}'` : 'null'})"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Save Staff</button>
+        </div>
+      `);
+    }
+
+    function saveStaffMember(existingId) {
+      if (!isSuperuser()) return;
+      const name = document.getElementById('staffNameInput')?.value.trim();
+      const role = document.getElementById('staffRoleSelect')?.value || 'Cleaner';
+      const active = Boolean(document.getElementById('staffActiveChk')?.checked);
+
+      if (!name) {
+        alert('Please enter a staff member name.');
+        return;
+      }
+
+      if (existingId) {
+        const target = getUser(existingId);
+        if (!target) return;
+        const activeCount = state.users.filter(u => u.active !== false).length;
+        if (!active && activeCount <= 1) {
+          alert('At least one active staff member must remain on the roster.');
+          return;
+        }
+        target.name = name;
+        target.role = STAFF_ROLES.includes(role) ? role : 'Cleaner';
+        target.active = active;
+
+        if (!active && state.currentUserId === existingId) {
+          const fallback = getActiveUsers()[0];
+          if (fallback) {
+            state.currentUserId = fallback.id;
+            setDeviceUserId(fallback.id);
+          }
+        }
+        closeModal();
+        saveState();
+        render();
+        showToast(`Updated ${name} (${target.role}).`);
+      } else {
+        state.users.push({
+          id: uid('u'),
+          name,
+          role: STAFF_ROLES.includes(role) ? role : 'Cleaner',
+          active
+        });
+        closeModal();
+        saveState();
+        render();
+        showToast(`Added ${name} (${role}).`);
+      }
+    }
+
+    function toggleStaffActive(userId) {
+      if (!isSuperuser()) return;
+      const target = getUser(userId);
+      if (!target) return;
+
+      const currentlyActive = target.active !== false;
+      const activeCount = state.users.filter(u => u.active !== false).length;
+      if (currentlyActive && activeCount <= 1) {
+        alert('At least one active staff member must remain on the roster.');
+        return;
+      }
+
+      target.active = !currentlyActive;
+      if (!target.active) {
+        state.assignments.forEach(a => {
+          if (a.assignedTo === userId && !isRoomCompletedState(a)) {
+            a.assignedTo = null;
+          }
+        });
+        if (state.currentUserId === userId) {
+          const fallback = getActiveUsers()[0];
+          if (fallback) {
+            state.currentUserId = fallback.id;
+            setDeviceUserId(fallback.id);
+          }
+        }
+      }
+
+      saveState();
+      render();
+      showToast(`${target.name} ${target.active ? 'reactivated' : 'deactivated'}.`);
+    }
+
+    function deleteStaffMember(userId) {
+      if (!isSuperuser()) return;
+      const target = getUser(userId);
+      if (!target) return;
+
+      const activeCount = state.users.filter(u => u.active !== false).length;
+      if (target.active !== false && activeCount <= 1) {
+        alert('Cannot remove the last active user.');
+        return;
+      }
+
+      const hasHistory = state.assignments.some(a =>
+        a.assignedTo === userId || a.cleanedBy === target.name || a.inspectedBy === target.name
+      ) || state.standaloneTasks.some(t => t.assignedTo === userId || t.completedBy === target.name);
+
+      if (hasHistory) {
+        if (!confirm(`${target.name} has room or task history. Deactivate them instead so past logs stay intact?`)) return;
+        target.active = false;
+        state.assignments.forEach(a => {
+          if (a.assignedTo === userId && !isRoomCompletedState(a)) a.assignedTo = null;
+        });
+        if (state.currentUserId === userId) {
+          const fallback = getActiveUsers()[0];
+          if (fallback) {
+            state.currentUserId = fallback.id;
+            setDeviceUserId(fallback.id);
+          }
+        }
+        saveState();
+        render();
+        showToast(`${target.name} deactivated (history preserved).`);
+        return;
+      }
+
+      if (!confirm(`Remove ${target.name} from the staff roster?`)) return;
+      state.users = state.users.filter(u => u.id !== userId);
+      state.standaloneTasks.forEach(t => {
+        if (t.assignedTo === userId) t.assignedTo = null;
+      });
+      if (state.currentUserId === userId) {
+        const fallback = getActiveUsers()[0];
+        if (fallback) {
+          state.currentUserId = fallback.id;
+          setDeviceUserId(fallback.id);
+        }
+      }
+      saveState();
+      render();
+      showToast(`${target.name} removed.`);
+    }
+
+    function handleStatusClick(assignmentId, clickedStatus) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      if (isSupport(getCurrentUser()) && a.sectionType === 'Stayover') return;
+
+      if (clickedStatus === 'OOO') {
+        a.ooo = !a.ooo;
+        const room = getRoom(a.roomId);
+        saveState();
+        render();
+        showToast(`Room ${room?.number || ''} OOO ${a.ooo ? 'enabled' : 'removed'}.`);
+        return;
+      }
+
+      if (a.status === clickedStatus && clickedStatus !== 'LCO') {
+        snapshotBeforeChange(a);
+        a.status = null;
+        if (clickedStatus === 'DND') a.dndVerifiedAt = null;
+        if (clickedStatus === 'V/I') {
+          a.viAt = null;
+          a.inspectorCompleted = false;
+        }
+        saveState();
+        render();
+        return;
+      }
+
+      if (clickedStatus === 'LCO') {
+        openLCOModal(assignmentId);
+        return;
+      }
+
+      if (clickedStatus === 'O/C') {
+        attemptCompleteRoom(assignmentId, 'O/C');
+        return;
+      }
+
+      if (clickedStatus === 'V/C' || clickedStatus === 'ARC') {
+        attemptCompleteRoom(assignmentId, clickedStatus);
+        return;
+      }
+
+      applyDirectStatus(assignmentId, clickedStatus);
+    }
+
+    function handleInspectorCompleteTurnover(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || !isInspectorOrSuperuser()) return;
+      if (!isCleanerMarkedDone(a)) {
+        showToast('Cleaner must mark the room completed first.');
+        return;
+      }
+      if (hasOpenRoomTasks(a)) {
+        openCertifyTasksModal(assignmentId, 'INSPECT_COMPLETE');
+        return;
+      }
+      completeTurnoverAsInspector(assignmentId);
+    }
+
+    function completeTurnoverAsInspector(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const user = getCurrentUser();
+      const room = getRoom(a.roomId);
+
+      snapshotBeforeChange(a);
+      a.status = 'V/I';
+      a.lcoTime = '';
+      a.dndVerifiedAt = null;
+      a.priority = false;
+      a.vip = false;
+      a.deepClean = false;
+      a.fullClean = false;
+      a.inspectorCompleted = true;
+      a.inspectedBy = user.name;
+      a.viAt = nowTime();
+      a.rejected = false;
+      a.rejectedReason = '';
+      if (!a.cleanedBy) {
+        a.cleanedBy = getUser(a.assignedTo)?.name || '';
+      }
+
+      expandedIds.clear();
+      saveState();
+      render();
+      showToast(`Room ${room?.number || ''} marked V/I by ${user.name}.`);
+    }
+
+    function attemptCompleteRoom(assignmentId, targetStatus) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+
+      if (hasOpenRoomTasks(a)) {
+        openCertifyTasksModal(assignmentId, targetStatus);
+        return;
+      }
+
+      if (targetStatus === 'O/C') {
+        openStayoverCompleteModal(assignmentId);
+        return;
+      }
+
+      applyDirectStatus(assignmentId, targetStatus);
+    }
+
+    function applyDirectStatus(assignmentId, nextStatus, extra = {}) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const user = getCurrentUser();
+      const room = getRoom(a.roomId);
+
+      snapshotBeforeChange(a);
+      a.status = nextStatus;
+
+      if (nextStatus !== 'LCO') a.lcoTime = '';
+      if (nextStatus !== 'DND') a.dndVerifiedAt = null;
+      if (nextStatus !== 'V/I') a.inspectorCompleted = false;
+
+      if (extra.lcoTime !== undefined) a.lcoTime = extra.lcoTime;
+      if (extra.note !== undefined) {
+        a.note = extra.note;
+        noteDrafts.delete(a.id);
+      }
+
+      if (nextStatus === 'V/C') {
+        a.lcoTime = '';
+        a.dndVerifiedAt = null;
+        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support')
+          ? user.name
+          : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
+        a.vcAt = nowTime();
+        a.viAt = null;
+        a.inspectorCompleted = false;
+        a.rejected = false;
+        a.rejectedReason = '';
+        if (user.role === 'Cleaner' || user.role === 'Support') {
+          expandedIds.clear();
+          showToast(`Room ${room?.number || ''} marked V/C & sent to Inspector.`);
+        }
+      }
+
+      if (nextStatus === 'ARC') {
+        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support')
+          ? user.name
+          : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
+        a.vcAt = nowTime();
+        a.viAt = null;
+        a.inspectorCompleted = false;
+        a.rejected = false;
+        a.rejectedReason = '';
+        if (user.role === 'Cleaner' || user.role === 'Support') {
+          expandedIds.clear();
+          showToast(`Room ${room?.number || ''} marked ARC & sent to Inspector.`);
+        }
+      }
+
+      if (nextStatus === 'O/C' || nextStatus === 'N/S') {
+        a.cleanedBy = user.role === 'Cleaner' ? user.name : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
+        a.vcAt = nowTime();
+        a.rejected = false;
+        a.rejectedReason = '';
+        if (isInspectorOrSuperuser(user)) {
+          a.priority = false;
+          a.vip = false;
+          a.deepClean = false;
+          a.fullClean = false;
+        }
+        expandedIds.clear();
+        showToast(`Stayover ${room?.number || ''} marked ${nextStatus} & moved to Completed.`);
+      }
+
+      if (nextStatus === 'V/I') {
+        if (!a.cleanedBy) a.cleanedBy = getUser(a.assignedTo)?.name || '';
+        a.inspectedBy = user.name;
+        a.viAt = nowTime();
+        a.inspectorCompleted = true;
+        a.priority = false;
+        a.vip = false;
+        a.deepClean = false;
+        a.fullClean = false;
+        expandedIds.clear();
+      }
+
+      if (nextStatus === 'Rolled') {
+        a.assignedTo = null;
+        a.inspectedBy = user.name;
+        expandedIds.clear();
+        showToast(`Room ${room?.number || ''} marked Rolled & Unassigned.`);
+      }
+
+      saveState();
+      render();
+    }
+
+    function verifyStayoverDND(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || a.sectionType !== 'Stayover' || a.status !== 'DND') return;
+      if (isSupport(getCurrentUser())) return;
+      const user = getCurrentUser();
+      const room = getRoom(a.roomId);
+
+      snapshotBeforeChange(a);
+      a.dndVerifiedAt = nowTime();
+      if (!a.cleanedBy) {
+        a.cleanedBy = user.role === 'Cleaner' ? user.name : (getUser(a.assignedTo)?.name || user.name);
+      }
+      if (isInspectorOrSuperuser(user)) {
+        a.priority = false;
+        a.vip = false;
+        a.deepClean = false;
+        a.fullClean = false;
+      }
+      expandedIds.clear();
+      saveState();
+      render();
+      showToast(`Room ${room?.number || ''} DND verified at ${a.dndVerifiedAt} & moved to Completed.`);
+    }
+
+    function undoCompleted(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const room = getRoom(a.roomId);
+
+      const fallbackStatus = a.sectionType === 'Turnover'
+        ? (a.assignedTo ? 'DUE' : 'V/D')
+        : null;
+
+      a.status = (a.prevStatus && !['V/C', 'ARC', 'O/C', 'N/S'].includes(a.prevStatus))
+        ? a.prevStatus
+        : fallbackStatus;
+      a.vcAt = null;
+      a.inspectorCompleted = false;
+      a.inspectedBy = '';
+      a.viAt = null;
+      a.dndVerifiedAt = null;
+
+      if (a.prevPriority !== null && a.prevPriority !== undefined) a.priority = a.prevPriority;
+      if (a.prevVip !== null && a.prevVip !== undefined) a.vip = a.prevVip;
+      if (a.prevDeepClean !== null && a.prevDeepClean !== undefined) a.deepClean = a.prevDeepClean;
+      if (a.prevFullClean !== null && a.prevFullClean !== undefined) a.fullClean = a.prevFullClean;
+      if (a.prevSheetsChanged !== null && a.prevSheetsChanged !== undefined) a.sheetsChanged = a.prevSheetsChanged;
+
+      if (Array.isArray(a.tasks)) {
+        a.tasks.forEach(t => { t.done = false; });
+      }
+
+      expandedIds.clear();
+      saveState();
+      render();
+      showToast(`Undid completion for Room ${room?.number || ''} — returned to active board.`);
+    }
+
+    function undoInspection(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const room = getRoom(a.roomId);
+
+      a.inspectorCompleted = false;
+      a.inspectedBy = '';
+      a.viAt = null;
+      a.status = (a.prevStatus === 'V/C' || a.prevStatus === 'ARC')
+        ? a.prevStatus
+        : (a.status === 'V/C' || a.status === 'ARC' ? a.status : 'V/C');
+      if (!a.vcAt) {
+        a.vcAt = a.prevVcAt || nowTime();
+      }
+
+      if (a.prevPriority !== null && a.prevPriority !== undefined) a.priority = a.prevPriority;
+      if (a.prevVip !== null && a.prevVip !== undefined) a.vip = a.prevVip;
+      if (a.prevDeepClean !== null && a.prevDeepClean !== undefined) a.deepClean = a.prevDeepClean;
+      if (a.prevFullClean !== null && a.prevFullClean !== undefined) a.fullClean = a.prevFullClean;
+
+      expandedIds.clear();
+      saveState();
+      render();
+      showToast(`Inspection undone for Room ${room?.number || ''} — returned to awaiting inspection.`);
+    }
+
+    function togglePriority(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      a.priority = !a.priority;
+      saveState();
+      render();
+    }
+
+    function toggleVIP(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      a.vip = !a.vip;
+      saveState();
+      render();
+    }
+
+    function toggleDeepClean(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      a.deepClean = !a.deepClean;
+      saveState();
+      render();
+    }
+
+    function toggleFullClean(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      a.fullClean = !a.fullClean;
+      saveState();
+      render();
+    }
+
+    function toggleSheetsChanged(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || a.sectionType !== 'Stayover') return;
+      if (isSupport(getCurrentUser())) return;
+      a.sheetsChanged = !a.sheetsChanged;
+      saveState();
+      render();
+    }
+
+    function handleNoteTyping(assignmentId, val) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      if (isSupport(getCurrentUser()) && a.sectionType === 'Stayover') return;
+
+      noteDrafts.set(assignmentId, val);
+      a.note = val;
+      lastLocalEditAt = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+      if (noteSaveTimers.has(assignmentId)) {
+        clearTimeout(noteSaveTimers.get(assignmentId));
+      }
+      const timer = setTimeout(() => {
+        noteSaveTimers.delete(assignmentId);
+        pushStateToSupabase();
+      }, 450);
+      noteSaveTimers.set(assignmentId, timer);
+    }
+
+    function commitNoteOnBlur(assignmentId, val) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      if (isSupport(getCurrentUser()) && a.sectionType === 'Stayover') return;
+
+      if (noteSaveTimers.has(assignmentId)) {
+        clearTimeout(noteSaveTimers.get(assignmentId));
+        noteSaveTimers.delete(assignmentId);
+      }
+      a.note = val;
+      noteDrafts.delete(assignmentId);
+      saveState();
+    }
+
+    function reassignUser(assignmentId, newUserId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const targetId = newUserId || null;
+      const targetUser = targetId ? getUser(targetId) : null;
+
+      a.assignedTo = targetId;
+
+      if (targetUser && targetUser.role === 'Cleaner' && !a.everAssigned) {
+        a.status = 'DUE';
+        a.everAssigned = true;
+      } else if (targetId) {
+        a.everAssigned = true;
+      }
+
+      saveState();
+      render();
+    }
+
+    function toggleRoomTask(assignmentId, taskId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || (isSupport(getCurrentUser()) && a.sectionType === 'Stayover')) return;
+      const t = a?.tasks?.find(item => item.id === taskId);
+      if (!t) return;
+      t.done = !t.done;
+      saveState();
+      render();
+    }
+
+    function addInlineRoomTask(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      const input = document.getElementById(`inlineTask_${assignmentId}`);
+      const text = input?.value.trim();
+      if (!text) return;
+      a.tasks = a.tasks || [];
+      a.tasks.push({ id: uid('t'), text, done: false });
+      input.value = '';
+      saveState();
+      render();
+    }
+
+    function toggleStandaloneTask(taskId) {
+      const t = state.standaloneTasks.find(item => item.id === taskId);
+      if (!t) return;
+      t.done = !t.done;
+      t.completedAt = t.done ? nowTime() : null;
+      t.completedBy = t.done ? getCurrentUser().name : '';
+      saveState();
+      render();
+    }
+
+    function openModal(html) {
+      document.getElementById('modalPanel').innerHTML = html;
+      document.getElementById('modalRoot').classList.remove('hidden');
+    }
+
+    function closeModal() {
+      document.getElementById('modalRoot').classList.add('hidden');
+      document.getElementById('modalPanel').innerHTML = '';
+    }
+
+    document.getElementById('modalRoot').addEventListener('click', (e) => {
+      if (e.target.id === 'modalRoot') closeModal();
+    });
+
+    function openRejectModal(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || !isCleanerMarkedDone(a)) {
+        showToast('Cleaner must mark the room completed before rejecting.');
+        return;
+      }
+      const room = getRoom(a.roomId);
+      if (!room) return;
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base text-red-700">Reject Room ${esc(room.number)}</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <p class="text-xs text-slate-600">
+          Enter a rejection reason. This room will return to the cleaner flashing red with the reason displayed on the line and card.
+        </p>
+        <input id="rejectReasonInput" type="text" placeholder="Reason (e.g., Hair in shower, missed trash)..."
+          class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" />
+        <div class="flex gap-2 pt-2">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="confirmReject('${a.id}')"
+            class="flex-1 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold">Reject Room</button>
+        </div>
+      `);
+    }
+
+    function confirmReject(assignmentId) {
+      const reason = document.getElementById('rejectReasonInput')?.value.trim();
+      if (!reason) {
+        alert('Please enter a reason for rejecting this room.');
+        return;
+      }
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const room = getRoom(a.roomId);
+
+      snapshotBeforeChange(a);
+      a.status = 'V/D';
+      a.vcAt = null;
+      a.inspectorCompleted = false;
+      a.viAt = null;
+      a.rejected = true;
+      a.rejectedReason = reason;
+
+      expandedIds.clear();
+      closeModal();
+      saveState();
+      render();
+      showToast(`Room ${room?.number || ''} rejected & returned to cleaner.`);
+    }
+
+    function openCertifyTasksModal(assignmentId, targetAction) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      const room = getRoom(a?.roomId);
+      if (!a || !room) return;
+      const unchecked = a.tasks.filter(t => !t.done);
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base text-amber-800">Certify Room ${esc(room.number)} Tasks</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <p class="text-xs text-slate-700">
+          The following room tasks are still unchecked. Do you certify that all of these tasks have been completed?
+        </p>
+        <ul class="bg-amber-50 border border-amber-200 rounded-xl p-2.5 space-y-1 text-xs font-semibold text-amber-950">
+          ${unchecked.map(t => `<li>• ${esc(t.text)}</li>`).join('')}
+        </ul>
+        <div class="flex gap-2 pt-2">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">
+            No, Go Back
+          </button>
+          <button type="button" onclick="certifyAndProceed('${a.id}', '${esc(targetAction)}')"
+            class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
+            Yes, Certify & Complete
+          </button>
+        </div>
+      `);
+    }
+
+    function certifyAndProceed(assignmentId, targetAction) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      (a.tasks || []).forEach(t => { t.done = true; });
+      closeModal();
+      saveState();
+
+      if (targetAction === 'INSPECT_COMPLETE') {
+        completeTurnoverAsInspector(assignmentId);
+      } else if (targetAction === 'O/C') {
+        openStayoverCompleteModal(assignmentId);
+      } else {
+        applyDirectStatus(assignmentId, targetAction);
+      }
+    }
+
+    function openStayoverCompleteModal(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      const room = getRoom(a?.roomId);
+      if (!a || !room) return;
+
+      const quickTags = ['Fresh Towels', 'Trash & Tidy', 'Full Linen Swap', 'Restocked Amenities'];
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Room ${esc(room.number)} — Complete Stayover</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <p class="text-xs text-slate-600">Add optional notes on what was done, or tap <strong>Complete O/C</strong> directly:</p>
+        <div class="flex flex-wrap gap-1.5">
+          ${quickTags.map(tag => `
+            <button type="button" onclick="document.getElementById('stayoverNoteInput').value='${esc(tag)}'"
+              class="px-2.5 py-1 rounded-full text-xs font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+              ${esc(tag)}
+            </button>
+          `).join('')}
+        </div>
+        <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+          <input id="stayoverSheetsChk" type="checkbox" ${a.sheetsChanged ? 'checked' : ''} class="w-4 h-4 rounded" />
+          <span>Sheets Changed (Optional)</span>
+        </label>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Service Notes (Optional)</label>
+          <input id="stayoverNoteInput" type="text" value="${esc(a.note || '')}"
+            placeholder="e.g., Fresh towels, emptied trash..."
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <div class="flex gap-2 pt-2">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">
+            Cancel
+          </button>
+          <button type="button" onclick="confirmStayoverOC('${a.id}')"
+            class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">
+            Complete O/C
+          </button>
+        </div>
+      `);
+    }
+
+    function confirmStayoverOC(assignmentId) {
+      const note = document.getElementById('stayoverNoteInput')?.value.trim() || '';
+      const sheetsChk = document.getElementById('stayoverSheetsChk');
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (a && sheetsChk) {
+        a.sheetsChanged = Boolean(sheetsChk.checked);
+      }
+      closeModal();
+      applyDirectStatus(assignmentId, 'O/C', { note });
+    }
+
+    function openLCOModal(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      const room = getRoom(a?.roomId);
+      if (!a || !room) return;
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Room ${esc(room.number)} — Late Check-Out (LCO)</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <p class="text-xs text-slate-600">Select a new check-out time or type a custom time:</p>
+        <div class="grid grid-cols-4 gap-1.5">
+          ${LCO_TIMES.map(t => `
+            <button type="button" onclick="selectQuickLCO('${a.id}', '${esc(t)}')"
+              class="py-2 px-1 rounded-lg text-xs font-bold bg-red-50 hover:bg-red-100 text-red-800 border border-red-200">
+              ${esc(t)}
+            </button>
+          `).join('')}
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Or Custom Check-Out Time</label>
+          <input id="lcoCustomInput" type="text" value="${esc(a.lcoTime || '')}" placeholder="e.g., 3:30 PM"
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+        </div>
+        <div class="flex gap-2 pt-2">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">
+            Cancel
+          </button>
+          <button type="button" onclick="confirmCustomLCO('${a.id}')"
+            class="flex-1 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold">
+            Apply LCO
+          </button>
+        </div>
+      `);
+    }
+
+    function selectQuickLCO(assignmentId, timeStr) {
+      closeModal();
+      applyDirectStatus(assignmentId, 'LCO', { lcoTime: timeStr });
+    }
+
+    function confirmCustomLCO(assignmentId) {
+      const timeStr = document.getElementById('lcoCustomInput')?.value.trim();
+      if (!timeStr) {
+        alert('Please choose or enter a check-out time.');
+        return;
+      }
+      closeModal();
+      applyDirectStatus(assignmentId, 'LCO', { lcoTime: timeStr });
+    }
+
+    let draftRoomTasks = [];
+    function openAssignRoomModal() {
+      draftRoomTasks = [];
+      const sortedRooms = [...state.rooms].sort((a, b) =>
+        a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: 'base' })
+      );
+      const assignableUsers = getAssignableUsers();
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Assign Room & Room Tasks</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Room</label>
+            <select id="assignRoomSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              ${sortedRooms.map(r => `
+                <option value="${r.id}">${esc(r.number)} | ${esc(r.type)}${r.location ? ` | ${esc(r.location)}` : ''}${r.priorityRoom ? ' ★' : ''}</option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Board Section</label>
+              <select id="assignSectionSelect" onchange="toggleAssignSectionFlags()"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                <option value="Turnover">Turnover</option>
+                <option value="Stayover">Stayover</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Assign To (Active Staff)</label>
+              <select id="assignUserSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                <option value="">Unassigned</option>
+                ${assignableUsers.map(u => `<option value="${u.id}">${esc(u.name)} (${esc(u.role)})</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-4 text-xs font-bold">
+            <label class="flex items-center gap-1.5 text-amber-800">
+              <input id="assignVipChk" type="checkbox" class="w-4 h-4 rounded" />
+              <span>VIP</span>
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input id="assignPriorityChk" type="checkbox" class="w-4 h-4 rounded" />
+              <span>★ Priority</span>
+            </label>
+            <label id="assignDeepCleanBox" class="flex items-center gap-1.5">
+              <input id="assignDeepCleanChk" type="checkbox" class="w-4 h-4 rounded" />
+              <span>Deep Clean</span>
+            </label>
+            <label id="assignFullCleanBox" class="hidden flex items-center gap-1.5 text-purple-700">
+              <input id="assignFullCleanChk" type="checkbox" class="w-4 h-4 rounded" />
+              <span>Full Clean (Stayover)</span>
+            </label>
+          </div>
+
+          <div class="border-t pt-2 space-y-2">
+            <label class="block text-xs font-bold text-slate-700">Room Tasks (Optional)</label>
+            <div class="flex gap-1.5">
+              <input id="draftRoomTaskInput" type="text" placeholder="Add task for this room..."
+                class="flex-1 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs" />
+              <button type="button" onclick="addDraftRoomTask()"
+                class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold">
+                Add
+              </button>
+            </div>
+            <ul id="draftRoomTasksList" class="space-y-1 text-xs"></ul>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Note</label>
+            <input id="assignNoteInput" type="text" placeholder="Optional room note..."
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveNewRoomAssignment()"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Assign Room</button>
+        </div>
+      `);
+      renderDraftRoomTasks();
+    }
+
+    function toggleAssignSectionFlags() {
+      const sec = document.getElementById('assignSectionSelect')?.value;
+      document.getElementById('assignDeepCleanBox')?.classList.toggle('hidden', sec !== 'Turnover');
+      document.getElementById('assignFullCleanBox')?.classList.toggle('hidden', sec !== 'Stayover');
+    }
+
+    function addDraftRoomTask() {
+      const inp = document.getElementById('draftRoomTaskInput');
+      const text = inp?.value.trim();
+      if (!text) return;
+      draftRoomTasks.push({ id: uid('t'), text, done: false });
+      inp.value = '';
+      renderDraftRoomTasks();
+    }
+
+    function removeDraftRoomTask(id) {
+      draftRoomTasks = draftRoomTasks.filter(t => t.id !== id);
+      renderDraftRoomTasks();
+    }
+
+    function renderDraftRoomTasks() {
+      const ul = document.getElementById('draftRoomTasksList');
+      if (!ul) return;
+      if (!draftRoomTasks.length) {
+        ul.innerHTML = `<li class="text-slate-400 italic">No room tasks added.</li>`;
+        return;
+      }
+      ul.innerHTML = draftRoomTasks.map(t => `
+        <li class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+          <span>${esc(t.text)}</span>
+          <button type="button" onclick="removeDraftRoomTask('${t.id}')" class="text-red-600 font-bold px-1">&times;</button>
+        </li>
+      `).join('');
+    }
+
+    function saveNewRoomAssignment() {
+      const roomId = document.getElementById('assignRoomSelect')?.value;
+      const sectionType = document.getElementById('assignSectionSelect')?.value || 'Turnover';
+      const assignedTo = document.getElementById('assignUserSelect')?.value || null;
+      const roomObj = getRoom(roomId);
+      const vip = Boolean(document.getElementById('assignVipChk')?.checked);
+      const deepClean = sectionType === 'Turnover' && Boolean(document.getElementById('assignDeepCleanChk')?.checked);
+      const priorityChecked = Boolean(document.getElementById('assignPriorityChk')?.checked);
+      const priority = priorityChecked || (sectionType === 'Turnover' && Boolean(roomObj?.priorityRoom) && !deepClean);
+      const fullClean = sectionType === 'Stayover' && Boolean(document.getElementById('assignFullCleanChk')?.checked);
+      const note = document.getElementById('assignNoteInput')?.value.trim() || '';
+
+      if (!roomId) return;
+
+      const assignedUser = assignedTo ? getUser(assignedTo) : null;
+      const initialStatus = assignedUser && assignedUser.role === 'Cleaner'
+        ? 'DUE'
+        : (sectionType === 'Turnover' ? 'V/D' : null);
+
+      state.assignments.push({
+        id: uid('a'),
+        roomId,
+        sectionType,
+        priority,
+        vip,
+        deepClean,
+        fullClean,
+        sheetsChanged: false,
+        ooo: false,
+        status: initialStatus,
+        assignedTo,
+        everAssigned: Boolean(assignedTo),
+        lcoTime: '',
+        dndVerifiedAt: null,
+        note,
+        cleanedBy: '',
+        inspectedBy: '',
+        vcAt: null,
+        viAt: null,
+        inspectorCompleted: false,
+        rejected: false,
+        rejectedReason: '',
+        prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null,
+        prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+        tasks: draftRoomTasks.map(t => ({ ...t }))
+      });
+
+      closeModal();
+      saveState();
+      render();
+      showToast('Room assigned.');
+    }
+
+    function openAddStandaloneTaskModal() {
+      const assignableUsers = getAssignableUsers();
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Add General Task</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Task Description</label>
+            <input id="standaloneTaskTitle" type="text" placeholder="e.g., Restock 2nd Floor linen closet..."
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Assign To (Active Staff)</label>
+            <select id="standaloneTaskUser" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              <option value="">Unassigned</option>
+              ${assignableUsers.map(u => `<option value="${u.id}">${esc(u.name)} (${esc(u.role)})</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveNewStandaloneTask()"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Add Task</button>
+        </div>
+      `);
+    }
+
+    function saveNewStandaloneTask() {
+      const title = document.getElementById('standaloneTaskTitle')?.value.trim();
+      const assignedTo = document.getElementById('standaloneTaskUser')?.value || null;
+      if (!title) return;
+      state.standaloneTasks.push({
+        id: uid('st'),
+        title,
+        assignedTo,
+        done: false,
+        completedAt: null,
+        completedBy: ''
+      });
+      closeModal();
+      saveState();
+      render();
+      showToast('Task added.');
+    }
+
+    function openMasterRoomModal(roomId = null) {
+      if (!isSuperuser()) return;
+      const existing = roomId ? getRoom(roomId) : null;
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">${existing ? 'Edit Room' : 'Add New Room'}</h3>
+          <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Room Number <span class="text-red-600">*</span></label>
+            <input id="masterRoomNumber" type="text" required value="${esc(existing?.number || '')}" placeholder="e.g., 101"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Room Type <span class="text-red-600">*</span></label>
+            <input id="masterRoomType" type="text" required value="${esc(existing?.type || '')}" placeholder="e.g., King Bay, Double Queen..."
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Location (Optional)</label>
+            <input id="masterRoomLocation" type="text" value="${esc(existing?.location || '')}" placeholder="e.g., 3rd Floor, Main House..."
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <label class="flex items-center gap-2 pt-1 text-xs font-bold text-amber-900 cursor-pointer">
+            <input id="masterRoomPriority" type="checkbox" ${existing?.priorityRoom ? 'checked' : ''} class="w-4 h-4 rounded" />
+            <span>Priority (Automatically rush/priority whenever this room is a Turnover)</span>
+          </label>
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveMasterRoom(${existing ? `'${existing.id}'` : 'null'})"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Save Room</button>
+        </div>
+      `);
+    }
+
+    function saveMasterRoom(existingId) {
+      if (!isSuperuser()) return;
+      const number = document.getElementById('masterRoomNumber')?.value.trim();
+      const type = document.getElementById('masterRoomType')?.value.trim();
+      const location = document.getElementById('masterRoomLocation')?.value.trim() || '';
+      const priorityRoom = Boolean(document.getElementById('masterRoomPriority')?.checked);
+
+      if (!number || !type) {
+        alert('Please fill in Room Number and Room Type.');
+        return;
+      }
+
+      if (existingId) {
+        const r = getRoom(existingId);
+        if (r) {
+          r.number = number;
+          r.type = type;
+          r.location = location;
+          r.priorityRoom = priorityRoom;
+        }
+        if (priorityRoom) {
+          state.assignments.forEach(a => {
+            if (a.roomId === existingId && a.sectionType === 'Turnover' && !a.deepClean) {
+              a.priority = true;
+            }
+          });
+        }
+      } else {
+        state.rooms.push({
+          id: uid('r'),
+          number,
+          type,
+          location,
+          priorityRoom
+        });
+      }
+
+      closeModal();
+      saveState();
+      render();
+      showToast('Master room saved.');
+    }
+
+    function deleteMasterRoom(roomId) {
+      if (!isSuperuser()) return;
+      const r = getRoom(roomId);
+      if (!confirm(`Delete Room ${r?.number || ''} from Master Rooms and remove its assignments?`)) return;
+      state.rooms = state.rooms.filter(item => item.id !== roomId);
+      state.assignments = state.assignments.filter(a => a.roomId !== roomId);
+      saveState();
+      render();
+      showToast('Room deleted.');
+    }
+
+    function formatEODStatus(a) {
+      if (a.status === 'V/I' || a.inspectorCompleted || a.status === 'O/C') {
+        return 'V/I';
+      }
+      if (a.dndVerifiedAt) {
+        return 'DND';
+      }
+      if (isCleanerMarkedDone(a)) {
+        return 'V/C - Not Inspected';
+      }
+      return a.status || '—';
+    }
+
+    function formatEODCleanType(a, defaultLabel) {
+      const parts = [];
+      if (a.dndVerifiedAt) {
+        parts.push(`Verified DND (${a.dndVerifiedAt})`);
+      } else if (a.sectionType === 'Turnover') {
+        parts.push(a.deepClean ? 'Deep Clean' : 'Standard');
+      } else if (a.sectionType === 'Stayover') {
+        parts.push(a.fullClean ? 'Full Clean' : 'Standard');
+      } else if (defaultLabel) {
+        parts.push(defaultLabel);
+      }
+
+      if (a.sectionType === 'Stayover' && a.sheetsChanged) {
+        parts.push('Sheets Changed');
+      }
+      if (a.ooo) {
+        parts.push('OOO');
+      }
+      if (a.note) {
+        parts.push(`Notes: ${a.note}`);
+      }
+      return parts.join(' · ');
+    }
+
+    function openEODReport() {
+      const turnovers = state.assignments
+        .filter(a => a.sectionType === 'Turnover' && a.status !== 'Rolled')
+        .sort(compareRoomNumOnly);
+
+      const stayovers = state.assignments
+        .filter(a => a.sectionType === 'Stayover' && a.status !== 'Rolled')
+        .sort(compareRoomNumOnly);
+
+      const rolledRooms = state.assignments
+        .filter(a => a.status === 'Rolled')
+        .sort(compareRoomNumOnly);
+
+      const buildSection = (heading, rows, fallbackCleanFn) => {
+        if (!rows.length) return '';
+        return `
+          <h2 class="text-xs font-extrabold uppercase tracking-wider bg-slate-100 border px-2 py-1 mt-4">${esc(heading)}</h2>
+          <table class="w-full border-collapse text-xs mb-3">
+            <thead>
+              <tr class="bg-slate-50">
+                <th class="border px-2 py-1 text-left">Room</th>
+                <th class="border px-2 py-1 text-left">Cleaner</th>
+                <th class="border px-2 py-1 text-left">Inspector</th>
+                <th class="border px-2 py-1 text-left">Status / Clean Type / Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(a => {
+                const r = getRoom(a.roomId);
+                const meta = [r?.type, r?.location].filter(Boolean).join(' · ');
+                const roomLabel = r ? `${r.number}${meta ? ` (${meta})` : ''}` : '—';
+                const cleaner = a.status === 'Rolled'
+                  ? 'Unassigned'
+                  : (a.cleanedBy || getUser(a.assignedTo)?.name || 'Unassigned');
+                const inspector = a.inspectedBy || '—';
+                const cleanLabel = formatEODCleanType(a, fallbackCleanFn(a));
+                const detail = [formatEODStatus(a), cleanLabel].filter(Boolean).join(' · ');
+                return `
+                  <tr>
+                    <td class="border px-2 py-1.5 font-bold">${esc(roomLabel)}</td>
+                    <td class="border px-2 py-1.5">${esc(cleaner)}</td>
+                    <td class="border px-2 py-1.5">${esc(inspector)}</td>
+                    <td class="border px-2 py-1.5">${esc(detail)}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+      };
+
+      const sectionsHtml = [
+        buildSection('Turnovers', turnovers, a => a.deepClean ? 'Deep Clean' : 'Standard'),
+        buildSection('Stayovers', stayovers, a => a.fullClean ? 'Full Clean' : 'Standard'),
+        buildSection('Rolled Rooms', rolledRooms, a => a.deepClean ? 'Deep Clean' : '')
+      ].filter(Boolean).join('');
+
+      document.getElementById('printReport').innerHTML = `
+        <div class="flex items-baseline justify-between border-b-2 border-slate-900 pb-2 mb-2">
+          <div>
+            <h1 class="text-xl font-bold">End of Day (EOD) Housekeeping Report</h1>
+            <p class="text-xs text-slate-600">${esc(todayDateString())}</p>
+          </div>
+          <div class="text-sm font-bold">MOD: ${esc(state.modName || '—')}</div>
+        </div>
+        ${sectionsHtml || '<p class="text-xs text-slate-500 py-4">No rooms logged for today.</p>'}
+      `;
+
+      window.print();
+    }
+
+    function renderRoomRow(a, inCompletedView = false) {
+      const user = getCurrentUser();
+      const room = getRoom(a.roomId);
+      const assignee = getUser(a.assignedTo);
+      const expanded = expandedIds.has(a.id);
+      const rush = isPriorityRush(a);
+      const orangeHighlight = isTurnoverOrangeHighlight(a);
+      const pinkHighlight = isDeepCleanPinkHighlight(a);
+      const progressYellowHighlight = isTurnoverProgressYellowHighlight(a);
+      const awaitingInspect = isAwaitingInspection(a);
+      const inspectFlashClass = awaitingInspect
+        ? (a.status === 'ARC' ? 'flash-light-blue' : 'flash-light-green')
+        : '';
+      const showRejectedFlash = Boolean(a.rejected && a.rejectedReason && user.role === 'Cleaner');
+      const isRolled = a.status === 'Rolled';
+      const isDND = a.status === 'DND';
+      const isFullCleanStayover = a.sectionType === 'Stayover' && a.fullClean;
+
+      let rowBg = 'bg-white border-slate-200';
+      if (inCompletedView && isRolled) {
+        rowBg = 'bg-red-100 border-red-400';
+      } else if (showRejectedFlash) {
+        rowBg = 'flash-red';
+      } else if (inspectFlashClass) {
+        rowBg = inspectFlashClass;
+      } else if (orangeHighlight) {
+        rowBg = 'bg-orange-200 border-orange-400';
+      } else if (pinkHighlight) {
+        rowBg = 'bg-pink-200 border-pink-400';
+      } else if (progressYellowHighlight) {
+        rowBg = 'bg-yellow-200 border-yellow-400';
+      } else if (isDND) {
+        rowBg = 'bg-red-100 border-red-300';
+      } else if (isFullCleanStayover) {
+        rowBg = 'bg-purple-100 border-purple-300';
+      } else if (a.ooo) {
+        rowBg = 'bg-red-50 border-red-300';
+      }
+
+      const statusText = a.status
+        ? (a.status === 'LCO' && a.lcoTime ? `LCO ${a.lcoTime}` : a.status)
+        : 'Open';
+
+      const statusBadgeClass =
+        a.status === 'DUE' ? 'bg-black text-white'
+        : a.status === 'Bed/s Made' ? 'bg-blue-950 text-white'
+        : a.status === 'V/I' ? 'bg-emerald-100 text-emerald-800'
+        : a.status === 'V/C' || a.status === 'ARC' ? 'bg-emerald-200 text-emerald-950'
+        : a.status === 'Rolled' ? 'bg-red-600 text-white'
+        : a.status === 'DND' || a.status === 'LCO' || a.status === 'V/D' ? 'bg-red-100 text-red-800'
+        : a.status === 'O/C' || a.status === 'N/S' ? 'bg-emerald-100 text-emerald-800'
+        : 'bg-slate-100 text-slate-600';
+
+      const showRushBadge = Boolean(rush && !awaitingInspect && !isInspectorOrSuperuser(user));
+
+      return `
+        <div class="border rounded-xl overflow-hidden shadow-xs transition ${rowBg}">
+          <button type="button" onclick="toggleExpand('${a.id}')"
+            class="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left">
+            <div class="space-y-1 min-w-0">
+              <div class="flex items-center flex-wrap gap-1.5 text-xs">
+                <span class="font-extrabold text-sm text-slate-900">
+                  ${rush ? '<span class="text-orange-600">★</span> ' : ''}${esc(room?.number || '—')}
+                </span>
+                ${a.ooo ? `
+                  <span class="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-extrabold">
+                    OOO
+                  </span>
+                ` : ''}
+                ${a.vip ? `
+                  <span class="px-1.5 py-0.5 rounded bg-amber-300 text-slate-950 text-[10px] font-extrabold">
+                    VIP
+                  </span>
+                ` : ''}
+                ${a.deepClean ? `
+                  <span class="px-1.5 py-0.5 rounded bg-pink-100 text-pink-950 text-[10px] font-extrabold">
+                    Deep Clean
+                  </span>
+                ` : ''}
+                ${a.sectionType === 'Stayover' && a.sheetsChanged ? `
+                  <span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 text-[10px] font-extrabold">
+                    Sheets Changed
+                  </span>
+                ` : ''}
+                <span class="text-slate-400">|</span>
+                <span class="font-medium text-slate-700">${esc(room?.type || '—')}</span>
+                ${room?.location ? `
+                  <span class="text-slate-400">|</span>
+                  <span class="text-slate-600">${esc(room.location)}</span>
+                ` : ''}
+                <span class="text-slate-400">|</span>
+                <span class="px-2 py-0.5 rounded text-[11px] font-bold ${statusBadgeClass}">
+                  ${esc(statusText)}
+                </span>
+                ${isInspectorOrSuperuser(user) || isSupport(user) ? `
+                  <span class="text-[11px] font-semibold text-slate-600 bg-white/80 border border-slate-200 px-1.5 py-0.5 rounded">
+                    ${a.status === 'Rolled' ? 'Unassigned' : esc(assignee ? assignee.name.split(' ')[0] : 'Unassigned')}
+                  </span>
+                ` : ''}
+              </div>
+
+              ${!expanded && a.sectionType === 'Turnover' && a.note ? `
+                <div class="text-[11px] font-semibold text-slate-700">
+                  Note: ${esc(a.note)}
+                </div>
+              ` : ''}
+
+              ${a.rejected && a.rejectedReason ? `
+                <div class="text-[11px] font-bold text-red-900">
+                  Rejected: ${esc(a.rejectedReason)}
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              ${awaitingInspect ? `<span class="px-1.5 py-0.5 rounded ${a.status === 'ARC' ? 'bg-blue-700' : 'bg-emerald-700'} text-white text-[10px] font-extrabold">INSPECT</span>` : ''}
+              ${showRushBadge ? `<span class="px-1.5 py-0.5 rounded bg-orange-500 text-slate-950 text-[10px] font-extrabold">RUSH</span>` : ''}
+              ${isFullCleanStayover ? `<span class="px-1.5 py-0.5 rounded bg-purple-200 text-purple-950 text-[10px] font-extrabold">Full Clean</span>` : ''}
+              <span class="text-xs text-slate-500 font-bold">${expanded ? '▲' : '▼'}</span>
+            </div>
+          </button>
+
+          ${expanded ? renderExpandedCard(a, inCompletedView) : ''}
+        </div>
+      `;
+    }
+
+    function renderExpandedCard(a, inCompletedView = false) {
+      const user = getCurrentUser();
+      const isTurnover = a.sectionType === 'Turnover';
+      const isStayover = a.sectionType === 'Stayover';
+      const canInspect = isInspectorOrSuperuser(user);
+      const supportMode = isSupport(user);
+      const readOnlySupportStayover = supportMode && isStayover;
+      const cleanerDone = isCleanerMarkedDone(a);
+      const isARC = a.status === 'ARC';
+      const isStayoverDND = isStayover && a.status === 'DND';
+      const hasBeenCompleted = Boolean(a.vcAt) || isStayoverCompletedAllViews(a) || ['V/C', 'ARC', 'O/C', 'N/S'].includes(a.status);
+      const showUndoInspection = inCompletedView && canInspect && a.inspectorCompleted;
+      const completedInInspectorView = canInspect && isRoomCompletedState(a);
+      const displayedNote = noteDrafts.has(a.id) ? noteDrafts.get(a.id) : (a.note || '');
+      const assignableUsers = getAssignableUsers(a.assignedTo);
+
+      const statusList = supportMode
+        ? SUPPORT_STATUSES
+        : (isTurnover
+          ? (canInspect ? INSPECTOR_TURNOVER_STATUSES : CLEANER_TURNOVER_STATUSES)
+          : STAYOVER_STATUSES);
+
+      const renderStatusBtn = (st) => {
+        if (st === 'DUE') {
+          const active = a.status === 'DUE';
+          return `
+            <button type="button" onclick="handleStatusClick('${a.id}', 'DUE')"
+              class="px-2.5 py-1.5 rounded-lg font-bold border bg-black text-white border-black ${active ? 'ring-2 ring-sky-400' : ''}">
+              DUE
+            </button>
+          `;
+        }
+        if (st === 'Bed/s Made') {
+          const active = a.status === 'Bed/s Made';
+          return `
+            <button type="button" onclick="handleStatusClick('${a.id}', 'Bed/s Made')"
+              class="px-2.5 py-1.5 rounded-lg font-bold border bg-blue-950 text-white border-blue-950 ${active ? 'ring-2 ring-sky-400' : ''}">
+              Bed/s Made
+            </button>
+          `;
+        }
+        if (st === 'OOO') {
+          return `
+            <button type="button" onclick="handleStatusClick('${a.id}', 'OOO')"
+              class="px-2.5 py-1.5 rounded-lg font-bold border ${
+                a.ooo
+                  ? 'bg-red-600 text-white border-red-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }">
+              OOO
+            </button>
+          `;
+        }
+        return `
+          <button type="button" onclick="handleStatusClick('${a.id}', '${st}')"
+            class="px-2.5 py-1.5 rounded-lg font-bold border ${
+              a.status === st
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }">
+            ${esc(st)}
+          </button>
+        `;
+      };
+
+      return `
+        <div class="border-t border-slate-200 bg-white p-3 space-y-3 text-xs">
+          <!-- Meta & Flags -->
+          <div class="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+            <div>
+              <span>Type: <strong>${esc(a.sectionType)}</strong></span>
+              ${a.cleanedBy ? ` · <span>Cleaned: <strong>${esc(a.cleanedBy)}</strong>${a.vcAt ? ` (${esc(a.vcAt)})` : ''}</span>` : ''}
+              ${a.inspectedBy ? ` · <span>Inspected: <strong>${esc(a.inspectedBy)}</strong></span>` : ''}
+              ${a.dndVerifiedAt ? ` · <span>DND Verified: <strong>${esc(a.dndVerifiedAt)}</strong></span>` : ''}
+            </div>
+
+            ${canInspect && !completedInInspectorView ? `
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="toggleVIP('${a.id}')"
+                  class="px-2 py-1 rounded font-bold border ${a.vip ? 'bg-amber-300 text-slate-950 border-amber-400' : 'bg-slate-50 text-slate-700 border-slate-300'}">
+                  VIP
+                </button>
+                <button type="button" onclick="togglePriority('${a.id}')"
+                  class="px-2 py-1 rounded font-bold border ${a.priority ? 'bg-orange-400 text-slate-950 border-orange-500' : 'bg-slate-50 text-slate-700 border-slate-300'}">
+                  ★ Priority
+                </button>
+                ${isTurnover ? `
+                  <button type="button" onclick="toggleDeepClean('${a.id}')"
+                    class="px-2 py-1 rounded font-bold border ${a.deepClean ? 'bg-pink-500 text-white border-pink-600' : 'bg-slate-50 text-slate-700 border-slate-300'}">
+                    Deep Clean
+                  </button>
+                ` : `
+                  <button type="button" onclick="toggleFullClean('${a.id}')"
+                    class="px-2 py-1 rounded font-bold border ${a.fullClean ? 'bg-purple-600 text-white border-purple-700' : 'bg-slate-50 text-slate-700 border-slate-300'}">
+                    Full Clean
+                  </button>
+                `}
+              </div>
+            ` : ''}
+          </div>
+
+          ${a.rejected && a.rejectedReason ? `
+            <div class="bg-red-50 border border-red-300 text-red-900 rounded-lg px-2.5 py-1.5 font-bold">
+              Rejected Reason: ${esc(a.rejectedReason)}
+            </div>
+          ` : ''}
+
+          <!-- Status Buttons -->
+          ${!completedInInspectorView && !readOnlySupportStayover ? `
+            <div>
+              <div class="text-[11px] font-bold text-slate-500 uppercase mb-1">Status</div>
+              <div class="flex flex-wrap gap-1.5">
+                ${statusList.map(renderStatusBtn).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Stayover Sheets Changed Checkbox -->
+          ${isStayover ? `
+            <div class="border-t pt-2">
+              <label class="flex items-center gap-2 ${readOnlySupportStayover ? 'cursor-default' : 'cursor-pointer'}">
+                <input type="checkbox" ${a.sheetsChanged ? 'checked' : ''}
+                  ${readOnlySupportStayover ? 'disabled' : `onchange="toggleSheetsChanged('${a.id}')"`}
+                  class="w-4 h-4 rounded" />
+                <span class="font-bold text-slate-800">Sheets Changed</span>
+              </label>
+            </div>
+          ` : ''}
+
+          <!-- Per-Room Tasks -->
+          <div class="border-t pt-2 space-y-1.5">
+            <div class="text-[11px] font-bold text-slate-500 uppercase">Room Tasks</div>
+            ${a.tasks && a.tasks.length ? a.tasks.map(t => `
+              <label class="flex items-center gap-2 py-0.5 ${readOnlySupportStayover ? 'cursor-default' : 'cursor-pointer'}">
+                <input type="checkbox" ${t.done ? 'checked' : ''} ${readOnlySupportStayover ? 'disabled' : `onchange="toggleRoomTask('${a.id}', '${t.id}')"`}
+                  class="w-4 h-4 rounded" />
+                <span class="${t.done ? 'line-through text-slate-400' : 'text-slate-800 font-medium'}">${esc(t.text)}</span>
+              </label>
+            `).join('') : `<div class="text-slate-400 italic">No tasks assigned to this room.</div>`}
+
+            ${canInspect && !completedInInspectorView ? `
+              <div class="flex gap-1.5 pt-1">
+                <input id="inlineTask_${a.id}" type="text" placeholder="Add room task..."
+                  class="flex-1 border border-slate-300 rounded-lg px-2 py-1 text-xs" />
+                <button type="button" onclick="addInlineRoomTask('${a.id}')"
+                  class="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold">
+                  + Task
+                </button>
+              </div>
+            ` : ''}
+          </div>
+
+          <!-- Notes & Assign To Anyone -->
+          <div class="border-t pt-2 space-y-2">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 uppercase mb-1">Notes</label>
+              ${readOnlySupportStayover ? `
+                <div class="w-full border border-slate-200 bg-slate-50 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 min-h-[30px]">
+                  ${a.note ? esc(a.note) : '<span class="text-slate-400 italic">No notes</span>'}
+                </div>
+              ` : `
+                <input type="text" data-note-input="true" data-assignment-id="${a.id}"
+                  value="${esc(displayedNote)}"
+                  oninput="handleNoteTyping('${a.id}', this.value)"
+                  onblur="commitNoteOnBlur('${a.id}', this.value)"
+                  placeholder="Room notes..."
+                  class="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs" />
+              `}
+            </div>
+
+            ${canInspect ? `
+              <div>
+                <label class="block text-[11px] font-bold text-slate-500 uppercase mb-1">Assigned To</label>
+                <select onchange="reassignUser('${a.id}', this.value)"
+                  class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs bg-white">
+                  <option value="">Unassigned</option>
+                  ${assignableUsers.map(u => `
+                    <option value="${u.id}" ${a.assignedTo === u.id ? 'selected' : ''}>
+                      ${esc(u.name)} (${esc(u.role)})${u.active === false ? ' · Inactive' : ''}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+            ` : ''}
+          </div>
+
+          <!-- Bottom Action Bar -->
+          ${!supportMode ? `
+            <div class="pt-1 space-y-2">
+              ${showUndoInspection ? `
+                <button type="button" onclick="undoInspection('${a.id}')"
+                  class="w-full py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-sm shadow-xs">
+                  Undo Inspection
+                </button>
+              ` : inCompletedView && hasBeenCompleted ? `
+                <button type="button" onclick="undoCompleted('${a.id}')"
+                  class="w-full py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm shadow-xs">
+                  Undo Completed
+                </button>
+              ` : (
+                isTurnover ? (
+                  canInspect ? (
+                    isARC ? `
+                      <button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')"
+                        class="w-full py-3 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-extrabold text-sm shadow-xs">
+                        Verify ARC
+                      </button>
+                    ` : `
+                      <div class="flex gap-2">
+                        <button type="button" onclick="openRejectModal('${a.id}')"
+                          ${cleanerDone ? '' : 'disabled'}
+                          class="py-3 px-4 rounded-xl font-extrabold text-sm shadow-xs shrink-0 ${
+                            cleanerDone
+                              ? 'bg-red-600 hover:bg-red-500 text-white'
+                              : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                          }">
+                          Reject
+                        </button>
+                        <button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')"
+                          ${cleanerDone ? '' : 'disabled'}
+                          class="flex-1 py-3 rounded-xl font-extrabold text-sm shadow-xs ${
+                            cleanerDone
+                              ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                              : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                          }">
+                          Completed (V/I)
+                        </button>
+                      </div>
+                    `
+                  ) : `
+                    <button type="button" onclick="handleStatusClick('${a.id}', 'V/C')"
+                      class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow-xs">
+                      Mark Completed
+                    </button>
+                  `
+                ) : (
+                  isStayoverDND ? `
+                    <button type="button" onclick="verifyStayoverDND('${a.id}')"
+                      class="w-full py-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm shadow-xs">
+                      Verify DND
+                    </button>
+                  ` : `
+                    <button type="button" onclick="handleStatusClick('${a.id}', 'O/C')"
+                      class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow-xs">
+                      Mark Complete
+                    </button>
+                  `
+                )
+              )}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderTaskRow(t) {
+      const user = getCurrentUser();
+      const assignee = getUser(t.assignedTo);
+      return `
+        <div class="bg-white border border-slate-200 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 shadow-xs">
+          <label class="flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer">
+            <input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleStandaloneTask('${t.id}')"
+              class="w-4 h-4 rounded text-sky-600" />
+            <div class="min-w-0">
+              <div class="text-xs font-semibold truncate ${t.done ? 'line-through text-slate-400' : 'text-slate-900'}">
+                ${esc(t.title)}
+              </div>
+              ${(isInspectorOrSuperuser(user) || isSupport(user)) && assignee ? `
+                <div class="text-[11px] text-slate-500">${esc(assignee.name)}</div>
+              ` : ''}
+            </div>
+          </label>
+          <span class="text-[11px] font-bold px-2 py-0.5 rounded ${
+            t.done ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
+          }">
+            ${t.done ? 'Done' : 'Open'}
+          </span>
+        </div>
+      `;
+    }
+
+    function renderSectionBlock(title, itemsHtml, count) {
+      return `
+        <section class="space-y-2">
+          <div class="flex items-center justify-between px-1">
+            <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">${esc(title)}</h2>
+            <span class="text-[11px] font-bold text-slate-500 bg-slate-200/80 px-2 py-0.5 rounded-full">${count}</span>
+          </div>
+          <div class="space-y-2">
+            ${itemsHtml || `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-3 text-center text-xs text-slate-400">None</div>`}
+          </div>
+        </section>
+      `;
+    }
+
+    function renderMyTasksView() {
+      const user = getCurrentUser();
+      const myRooms = state.assignments
+        .filter(a => a.assignedTo === user.id && !isCompletedForUserQueue(a, user))
+        .sort(compareBoardRooms);
+      const myStandalone = state.standaloneTasks
+        .filter(t => t.assignedTo === user.id && !t.done);
+
+      return `
+        ${renderSectionBlock('My Rooms', myRooms.map(a => renderRoomRow(a)).join(''), myRooms.length)}
+        ${renderSectionBlock('My Tasks', myStandalone.map(t => renderTaskRow(t)).join(''), myStandalone.length)}
+      `;
+    }
+
+    function renderBoardView() {
+      const user = getCurrentUser();
+      const isCleaner = user.role === 'Cleaner';
+      const canInspect = isInspectorOrSuperuser(user);
+      const supportMode = isSupport(user);
+
+      const cleaners = getActiveUsers().filter(u => u.role === 'Cleaner');
+      if (inspectorCleanerFilter !== 'all' && !cleaners.some(c => c.id === inspectorCleanerFilter)) {
+        inspectorCleanerFilter = 'all';
+      }
+
+      const visibleRooms = state.assignments.filter(a => {
+        if (isRoomCompletedState(a)) return false;
+        if (isCompletedForUserQueue(a, user)) return false;
+        if (isCleaner && a.assignedTo !== user.id) return false;
+        if (canInspect && inspectorCleanerFilter !== 'all' && a.assignedTo !== inspectorCleanerFilter) return false;
+        if (supportMode && isStayoverCompletedAllViews(a)) return false;
+        return true;
+      });
+
+      const turnovers = visibleRooms
+        .filter(a => a.sectionType === 'Turnover')
+        .sort(compareBoardRooms);
+
+      const stayovers = visibleRooms
+        .filter(a => a.sectionType === 'Stayover')
+        .sort(compareBoardRooms);
+
+      const tasks = state.standaloneTasks.filter(t => {
+        if (isCleaner && t.assignedTo !== user.id) return false;
+        if (canInspect && inspectorCleanerFilter !== 'all' && t.assignedTo !== inspectorCleanerFilter) return false;
+        return !t.done;
+      });
+
+      const filterBar = canInspect ? `
+        <div class="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs shadow-xs">
+          <span class="font-bold text-slate-700">Cleaner Queue Filter:</span>
+          <select onchange="setInspectorCleanerFilter(this.value)"
+            class="border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-semibold bg-white">
+            <option value="all" ${inspectorCleanerFilter === 'all' ? 'selected' : ''}>All Staff (Inspector View)</option>
+            ${cleaners.map(c => `
+              <option value="${c.id}" ${inspectorCleanerFilter === c.id ? 'selected' : ''}>${esc(c.name)}</option>
+            `).join('')}
+          </select>
+        </div>
+      ` : '';
+
+      return `
+        ${filterBar}
+        ${renderSectionBlock('Turnovers', turnovers.map(a => renderRoomRow(a)).join(''), turnovers.length)}
+        ${renderSectionBlock('Stayovers', stayovers.map(a => renderRoomRow(a)).join(''), stayovers.length)}
+        ${renderSectionBlock('Tasks', tasks.map(t => renderTaskRow(t)).join(''), tasks.length)}
+      `;
+    }
+
+    function renderCompletedView() {
+      const user = getCurrentUser();
+      if (isSupport(user)) {
+        return renderBoardView();
+      }
+      const isCleaner = user.role === 'Cleaner';
+
+      const matchingRooms = state.assignments.filter(a => {
+        if (a.status === 'Rolled') return false;
+        if (isCleaner) {
+          return a.assignedTo === user.id && isCompletedForUserQueue(a, user);
+        }
+        return isStayoverCompletedAllViews(a) || a.inspectorCompleted || a.status === 'V/I';
+      });
+
+      const completedTurnovers = matchingRooms
+        .filter(a => a.sectionType === 'Turnover')
+        .sort(compareRoomNumOnly);
+
+      const completedStayovers = matchingRooms
+        .filter(a => a.sectionType === 'Stayover')
+        .sort(compareRoomNumOnly);
+
+      const rolledRooms = isCleaner
+        ? []
+        : state.assignments.filter(a => a.status === 'Rolled').sort(compareRoomNumOnly);
+
+      const completedTasks = state.standaloneTasks.filter(t => {
+        if (isCleaner && t.assignedTo !== user.id) return false;
+        return t.done;
+      });
+
+      return `
+        ${renderSectionBlock('Turnovers', completedTurnovers.map(a => renderRoomRow(a, true)).join(''), completedTurnovers.length)}
+        ${renderSectionBlock('Stayovers', completedStayovers.map(a => renderRoomRow(a, true)).join(''), completedStayovers.length)}
+        ${!isCleaner ? renderSectionBlock('Rolled', rolledRooms.map(a => renderRoomRow(a, true)).join(''), rolledRooms.length) : ''}
+        ${renderSectionBlock('Completed Tasks', completedTasks.map(t => renderTaskRow(t)).join(''), completedTasks.length)}
+      `;
+    }
+
+    function renderManageView() {
+      const user = getCurrentUser();
+      if (!isInspectorOrSuperuser(user)) {
+        return `<div class="bg-white rounded-xl p-4 text-xs text-slate-600">Switch to Inspector or Superuser to manage the board.</div>`;
+      }
+
+      const sortedMasterRooms = [...state.rooms].sort((a, b) =>
+        a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: 'base' })
+      );
+
+      const sortedStaff = [...state.users].sort((a, b) => {
+        const activeDiff = (b.active !== false ? 1 : 0) - (a.active !== false ? 1 : 0);
+        if (activeDiff !== 0) return activeDiff;
+        return a.name.localeCompare(b.name);
+      });
+
+      return `
+        <div class="bg-white border border-slate-200 rounded-xl p-3 space-y-3 shadow-xs">
+          <h2 class="text-sm font-bold text-slate-900">Daily Board Dispatch</h2>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">MOD (Manager on Duty)</label>
+            <input type="text" value="${esc(state.modName || '')}"
+              oninput="state.modName = this.value; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderHeader();"
+              onblur="pushStateToSupabase();"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" onclick="openAssignRoomModal()"
+              class="py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+              + Assign Room
+            </button>
+            <button type="button" onclick="openAddStandaloneTaskModal()"
+              class="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">
+              + Add Task
+            </button>
+          </div>
+        </div>
+
+        ${isSuperuser(user) ? `
+          <div class="bg-white border border-slate-200 rounded-xl p-3 space-y-3 shadow-xs">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-bold text-slate-900">Staff & Roles (Superuser)</h2>
+              <button type="button" onclick="openStaffModal()"
+                class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+                + Add Staff
+              </button>
+            </div>
+
+            <div class="divide-y border rounded-xl overflow-hidden">
+              ${sortedStaff.map(u => {
+                const isActive = u.active !== false;
+                return `
+                  <div class="px-3 py-2 flex items-center justify-between gap-2 text-xs ${isActive ? 'bg-white' : 'bg-slate-50 text-slate-400'}">
+                    <div class="min-w-0">
+                      <span class="font-extrabold ${isActive ? 'text-slate-900' : 'line-through text-slate-400'}">${esc(u.name)}</span>
+                      <span class="text-slate-400 mx-1">|</span>
+                      <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[11px]">${esc(u.role)}</span>
+                      ${!isActive ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">Inactive</span>` : ''}
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button type="button" onclick="openStaffModal('${u.id}')"
+                        class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 font-bold text-slate-700">
+                        Edit
+                      </button>
+                      <button type="button" onclick="toggleStaffActive('${u.id}')"
+                        class="px-2 py-1 rounded font-bold ${isActive ? 'bg-amber-50 hover:bg-amber-100 text-amber-800' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'}">
+                        ${isActive ? 'Deactivate' : 'Activate'}
+                      </button>
+                      <button type="button" onclick="deleteStaffMember('${u.id}')"
+                        class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 font-bold text-red-700">
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="bg-white border border-slate-200 rounded-xl p-3 space-y-3 shadow-xs">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-bold text-slate-900">Master Room Roster (Superuser)</h2>
+              <button type="button" onclick="openMasterRoomModal()"
+                class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">
+                + New Room
+              </button>
+            </div>
+
+            <div class="divide-y border rounded-xl overflow-hidden">
+              ${sortedMasterRooms.map(r => `
+                <div class="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-white">
+                  <div>
+                    <span class="font-extrabold text-slate-900">
+                      ${r.priorityRoom ? '<span class="text-orange-600">★</span> ' : ''}${esc(r.number)}
+                    </span>
+                    <span class="text-slate-400 mx-1">|</span>
+                    <span class="text-slate-700">${esc(r.type)}</span>
+                    ${r.location ? `
+                      <span class="text-slate-400 mx-1">|</span>
+                      <span class="text-slate-500">${esc(r.location)}</span>
+                    ` : ''}
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="openMasterRoomModal('${r.id}')"
+                      class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 font-bold text-slate-700">
+                      Edit
+                    </button>
+                    <button type="button" onclick="deleteMasterRoom('${r.id}')"
+                      class="px-2 py-1 rounded bg-red-50 hover:bg-red-100 font-bold text-red-700">
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      `;
+    }
+
+    function renderHeader() {
+      const user = getCurrentUser();
+      const activeUsers = getActiveUsers();
+      const syncLabel = syncStatus === 'live'
+        ? 'Supabase Live'
+        : syncStatus === 'connecting'
+          ? 'Syncing...'
+          : syncStatus === 'error'
+            ? 'Sync Error'
+            : 'Local Only';
+
+      document.getElementById('headerSubtitle').textContent =
+        `${todayDateString()} · ${user.name} (${user.role}) · ${syncLabel}`;
+
+      const select = document.getElementById('userSwitcher');
+      select.innerHTML = activeUsers.map(u => `
+        <option value="${u.id}" ${u.id === user.id ? 'selected' : ''}>
+          ${esc(u.name)} · ${esc(u.role)}
+        </option>
+      `).join('');
+
+      const canInspect = isInspectorOrSuperuser(user);
+      document.getElementById('eodBtn').classList.toggle('hidden', !canInspect);
+      document.getElementById('clearDayBtn').classList.toggle('hidden', !canInspect);
+
+      const rushCount = state.assignments.filter(isPriorityRush).length;
+      const inspectCount = state.assignments.filter(isAwaitingInspection).length;
+
+      document.getElementById('summaryBar').innerHTML = `
+        <span class="bg-slate-800 px-2 py-0.5 rounded font-semibold">MOD: ${esc(state.modName || '—')}</span>
+        ${rushCount && !canInspect ? `<span class="bg-orange-500 text-slate-950 px-2 py-0.5 rounded font-extrabold">★ Rush: ${rushCount}</span>` : ''}
+        ${canInspect && inspectCount ? `<span class="bg-emerald-500/25 text-emerald-200 px-2 py-0.5 rounded font-bold">Inspect: ${inspectCount}</span>` : ''}
+      `;
+      updateSyncIndicator();
+    }
+
+    function renderNav() {
+      const user = getCurrentUser();
+      const showMyTasks = hasMyTasksItems(user);
+      const showCompleted = !isSupport(user);
+      const canManage = isInspectorOrSuperuser(user);
+
+      const tabs = [
+        ...(showMyTasks ? [{ id: 'my_tasks', label: 'My Tasks' }] : []),
+        { id: 'board', label: 'Board' },
+        ...(showCompleted ? [{ id: 'completed', label: 'Completed' }] : []),
+        ...(canManage ? [{ id: 'manage', label: 'Manage' }] : [])
+      ];
+
+      if (!tabs.some(t => t.id === state.activeTab)) {
+        state.activeTab = 'board';
+      }
+
+      const nav = document.getElementById('bottomNav');
+      nav.className = `max-w-3xl mx-auto grid grid-cols-${tabs.length} text-xs font-semibold`;
+      nav.innerHTML = tabs.map(t => `
+        <button type="button" onclick="setTab('${t.id}')"
+          class="py-3 text-center border-t-2 ${
+            state.activeTab === t.id
+              ? 'border-sky-600 text-sky-700 bg-sky-50/50'
+              : 'border-transparent text-slate-500'
+          }">
+          ${esc(t.label)}
+        </button>
+      `).join('');
+    }
+
+    function render() {
+      renderHeader();
+      renderNav();
+
+      const main = document.getElementById('appMain');
+      if (state.activeTab === 'my_tasks') {
+        main.innerHTML = renderMyTasksView();
+      } else if (state.activeTab === 'completed') {
+        main.innerHTML = renderCompletedView();
+      } else if (state.activeTab === 'manage') {
+        main.innerHTML = renderManageView();
+      } else {
+        main.innerHTML = renderBoardView();
+      }
+    }
+
+    render();
+    initSupabaseSync();
+  </script>
+</body>
+</html>
