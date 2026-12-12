@@ -51,6 +51,10 @@
       -webkit-tap-highlight-color: transparent;
       overscroll-behavior-y: contain;
     }
+    button {
+      user-select: none;
+      -webkit-user-select: none;
+    }
     .safe-bottom {
       padding-bottom: calc(env(safe-area-inset-bottom) + 0.5rem);
     }
@@ -117,29 +121,73 @@
 </head>
 <body class="bg-slate-100 text-slate-900 min-h-screen pb-24 font-sans">
 
+  <!-- Full-Screen PIN Lock Screen -->
+  <div id="lockScreen"
+    class="no-print fixed inset-0 z-50 bg-slate-950 text-white flex flex-col items-center justify-center p-5">
+    <div class="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5 text-center">
+      <div class="space-y-1">
+        <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 text-xl font-extrabold tracking-tight mx-auto">
+          HF
+        </div>
+        <h2 class="text-lg font-bold tracking-tight pt-1">Finial Ops</h2>
+        <p id="lockScreenSubtitle" class="text-xs text-slate-400">Enter your staff PIN to unlock your board</p>
+      </div>
+
+      <div id="lockPinForm" class="space-y-3">
+        <input id="lockScreenPinInput" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off"
+          placeholder="••••"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();submitLockScreenPin();}"
+          class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-center text-2xl font-bold tracking-[0.4em] text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <button type="button" onclick="submitLockScreenPin()"
+          class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow-md">
+          Unlock Board
+        </button>
+      </div>
+
+      <div id="lockSetupNotice" class="hidden space-y-3 pt-1">
+        <p class="text-xs text-amber-300 bg-amber-950/60 border border-amber-800/70 rounded-xl p-3">
+          No staff PINs have been set yet. Unlock as Superuser to assign PINs in <strong>Manage → Staff & Roles</strong>.
+        </p>
+        <button type="button" onclick="unlockForInitialSetup()"
+          class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm">
+          Enter as Superuser to Set PINs
+        </button>
+      </div>
+
+      <div class="flex items-center justify-center gap-2 text-[11px] text-slate-400 pt-1">
+        <span id="lockSyncDot" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+        <span id="lockSyncLabel">Connecting...</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Sticky Top Bar -->
   <header class="no-print sticky top-0 z-30 bg-slate-900 text-white shadow-md">
     <div class="max-w-3xl mx-auto px-3 py-2.5 flex items-center justify-between gap-2">
-      <div>
+      <div class="min-w-0">
         <div class="flex items-center gap-2">
-          <span id="syncDot" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span>
-          <h1 class="font-bold text-base tracking-tight">Finial Ops</h1>
+          <span id="syncDot" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+          <h1 class="font-bold text-base tracking-tight truncate">Finial Ops</h1>
         </div>
-        <p id="headerSubtitle" class="text-[11px] text-slate-300"></p>
+        <p id="headerSubtitle" class="text-[11px] text-slate-300 truncate"></p>
       </div>
 
-      <div class="flex items-center gap-1.5">
+      <div class="flex items-center gap-1.5 shrink-0">
         <button id="clearDayBtn" onclick="clearDay()"
-          class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg">
+          class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">
           Clear Day
         </button>
         <button id="eodBtn" onclick="openEODReport()"
-          class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg">
+          class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">
           EOD Report
+        </button>
+        <button type="button" onclick="lockBoard()"
+          class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">
+          Lock
         </button>
         <label for="userSwitcher" class="sr-only">Active User</label>
         <select id="userSwitcher" onchange="switchUser(this.value)"
-          class="bg-slate-800 text-white text-xs font-medium border border-slate-600 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-sky-400">
+          class="bg-slate-800 text-white text-xs font-medium border border-slate-600 rounded-lg px-2 py-1.5 max-w-[135px] focus:outline-none focus:ring-2 focus:ring-sky-400">
         </select>
       </div>
     </div>
@@ -176,8 +224,12 @@
     const SUPABASE_URL = 'https://jiizuoduevvdotrqdvif.supabase.co';
     const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_m_wt6p-oO4XbmUBTLUHGiQ_qY9823-9';
     const BOARD_ROW_ID = 'default';
-    const STORAGE_KEY = 'hk_ops_board_v10';
-    const DEVICE_USER_KEY = 'hk_ops_device_user_v1';
+    const STORAGE_KEY = 'finial_ops_board_v1';
+    const LEGACY_STORAGE_KEY = 'hk_ops_board_v10';
+    const DEVICE_USER_KEY = 'finial_ops_device_user_v1';
+    const LEGACY_DEVICE_USER_KEY = 'hk_ops_device_user_v1';
+    const SESSION_UNLOCK_KEY = 'finial_ops_session_unlocked_v1';
+    const STAFF_GUARD_MS = 15000;
 
     const STAFF_ROLES = ['Cleaner', 'Inspector', 'Support', 'Superuser'];
     const INSPECTOR_TURNOVER_STATUSES = ['DUE', 'V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO', 'Rolled', 'OOO'];
@@ -191,12 +243,13 @@
         currentUserId: 'u_inspector',
         activeTab: 'board', // 'my_tasks' | 'board' | 'completed' | 'manage'
         modName: 'Bri Holloway',
+        lastStaffEditAt: 0,
         users: [
-          { id: 'u_superuser', name: 'Superuser', role: 'Superuser', active: true },
-          { id: 'u_inspector', name: 'Baron', role: 'Inspector', active: true },
-          { id: 'u_support', name: 'Jordan Vance', role: 'Support', active: true },
-          { id: 'u_cleaner_1', name: 'Crystal Johnson', role: 'Cleaner', active: true },
-          { id: 'u_cleaner_2', name: 'MJ Webb', role: 'Cleaner', active: true }
+          { id: 'u_superuser', name: 'Superuser', role: 'Superuser', active: true, pin: '' },
+          { id: 'u_inspector', name: 'Baron', role: 'Inspector', active: true, pin: '' },
+          { id: 'u_support', name: 'Jordan Vance', role: 'Support', active: true, pin: '' },
+          { id: 'u_cleaner_1', name: 'Crystal Johnson', role: 'Cleaner', active: true, pin: '' },
+          { id: 'u_cleaner_2', name: 'MJ Webb', role: 'Cleaner', active: true, pin: '' }
         ],
         rooms: [
           { id: 'r_101', number: '101', type: 'King Bay', location: '3rd Floor', priorityRoom: true },
@@ -287,7 +340,7 @@
 
     function getDeviceUserId() {
       try {
-        return localStorage.getItem(DEVICE_USER_KEY) || '';
+        return localStorage.getItem(DEVICE_USER_KEY) || localStorage.getItem(LEGACY_DEVICE_USER_KEY) || '';
       } catch {
         return '';
       }
@@ -295,17 +348,26 @@
 
     function setDeviceUserId(userId) {
       try {
-        if (userId) localStorage.setItem(DEVICE_USER_KEY, userId);
+        if (userId) {
+          localStorage.setItem(DEVICE_USER_KEY, userId);
+          localStorage.setItem(LEGACY_DEVICE_USER_KEY, userId);
+        }
       } catch {}
+    }
+
+    function normalizePin(rawPin) {
+      return String(rawPin ?? '').trim();
     }
 
     function normalizeState(parsed) {
       const fallback = createInitialState();
       const merged = { ...fallback, ...(parsed || {}) };
+      merged.lastStaffEditAt = Number(parsed?.lastStaffEditAt) || 0;
       merged.users = (Array.isArray(parsed?.users) && parsed.users.length ? parsed.users : fallback.users).map(u => ({
         ...u,
         role: STAFF_ROLES.includes(u.role) ? u.role : 'Cleaner',
-        active: u.active !== false
+        active: u.active !== false,
+        pin: normalizePin(u.pin)
       }));
       merged.assignments = (merged.assignments || []).map(a => ({
         sheetsChanged: false,
@@ -326,6 +388,15 @@
     }
 
     let state = loadState();
+    let isLocked = true;
+    try {
+      const savedUnlockUserId = sessionStorage.getItem(SESSION_UNLOCK_KEY);
+      if (savedUnlockUserId && state.users.some(u => u.id === savedUnlockUserId && u.active !== false)) {
+        state.currentUserId = savedUnlockUserId;
+        isLocked = false;
+      }
+    } catch {}
+
     let expandedIds = new Set();
     let inspectorCleanerFilter = 'all';
     let toastTimer = null;
@@ -337,10 +408,26 @@
     const noteSaveTimers = new Map();
     let lastLocalEditAt = 0;
 
+    function markStaffEdited() {
+      state.lastStaffEditAt = Date.now();
+    }
+
     function isUserActivelyTypingNote() {
       const active = document.activeElement;
       if (!active || !active.dataset || active.dataset.noteInput !== 'true') return false;
       return true;
+    }
+
+    function isUserActivelyTypingInput() {
+      const active = document.activeElement;
+      if (!active) return false;
+      const tag = active.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = (active.type || 'text').toLowerCase();
+        return ['text', 'search', 'tel', 'url', 'email', 'number', 'password'].includes(type);
+      }
+      return false;
     }
 
     function isSupabaseConfigured() {
@@ -354,19 +441,33 @@
     }
 
     function updateSyncIndicator() {
-      const dot = document.getElementById('syncDot');
-      if (!dot) return;
-      dot.className = 'inline-block w-2.5 h-2.5 rounded-full ' + (
+      const dotClass = 'inline-block w-2.5 h-2.5 rounded-full shrink-0 ' + (
         syncStatus === 'live' ? 'bg-emerald-400'
         : syncStatus === 'connecting' ? 'bg-sky-400'
         : syncStatus === 'error' ? 'bg-red-500'
         : 'bg-amber-400'
       );
+      const syncLabel = syncStatus === 'live'
+        ? 'Supabase Live'
+        : syncStatus === 'connecting'
+          ? 'Syncing...'
+          : syncStatus === 'error'
+            ? 'Sync Error'
+            : 'Local Only';
+
+      const dot = document.getElementById('syncDot');
+      if (dot) dot.className = dotClass;
+
+      const lockDot = document.getElementById('lockSyncDot');
+      if (lockDot) lockDot.className = dotClass;
+
+      const lockLabel = document.getElementById('lockSyncLabel');
+      if (lockLabel) lockLabel.textContent = syncLabel;
     }
 
     function loadState() {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
         if (!raw) return createInitialState();
         return normalizeState(JSON.parse(raw));
       } catch {
@@ -400,11 +501,40 @@
     function saveState() {
       lastLocalEditAt = Date.now();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(state));
       pushStateToSupabase();
+    }
+
+    function mergeProtectedUsers(localUsers, remoteUsers, localStaffEditAt, remoteStaffEditAt) {
+      const withinLocalGuard = (Date.now() - (localStaffEditAt || 0)) < STAFF_GUARD_MS;
+      const localIsNewer = (localStaffEditAt || 0) > (remoteStaffEditAt || 0);
+
+      if (!withinLocalGuard && !localIsNewer) {
+        return remoteUsers;
+      }
+
+      const remoteMap = new Map((remoteUsers || []).map(u => [u.id, u]));
+      const merged = (remoteUsers || []).map(ru => {
+        const lu = (localUsers || []).find(item => item.id === ru.id);
+        if (!lu) return ru;
+        return withinLocalGuard ? { ...ru, ...lu } : ru;
+      });
+
+      if (withinLocalGuard) {
+        (localUsers || []).forEach(lu => {
+          if (!remoteMap.has(lu.id)) {
+            merged.push(lu);
+          }
+        });
+      }
+
+      return merged;
     }
 
     function applyIncomingRemotePayload(incomingPayload) {
       if (!incomingPayload) return;
+      const prevUsers = state.users;
+      const prevStaffEditAt = state.lastStaffEditAt || 0;
       const deviceUserId = getDeviceUserId() || state.currentUserId;
       const activeTab = state.activeTab;
 
@@ -412,7 +542,20 @@
       const typingVal = typingId ? document.activeElement.value : null;
 
       applyingRemoteState = true;
-      state = normalizeState(incomingPayload);
+      const incomingNormalized = normalizeState(incomingPayload);
+      const mergedUsers = mergeProtectedUsers(
+        prevUsers,
+        incomingNormalized.users,
+        prevStaffEditAt,
+        incomingNormalized.lastStaffEditAt || 0
+      );
+
+      state = {
+        ...incomingNormalized,
+        users: mergedUsers,
+        lastStaffEditAt: Math.max(prevStaffEditAt, incomingNormalized.lastStaffEditAt || 0)
+      };
+
       if (deviceUserId && state.users.some(u => u.id === deviceUserId && u.active !== false)) {
         state.currentUserId = deviceUserId;
       }
@@ -427,11 +570,18 @@
       }
 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(state));
       applyingRemoteState = false;
       syncStatus = 'live';
       updateSyncIndicator();
 
-      if (!isUserActivelyTypingNote()) {
+      if ((Date.now() - prevStaffEditAt) < STAFF_GUARD_MS) {
+        pushStateToSupabase();
+      }
+
+      if (isLocked) {
+        renderLockScreen();
+      } else if (!isUserActivelyTypingInput()) {
         render();
       }
     }
@@ -462,7 +612,7 @@
 
         if (data && data.payload) {
           applyIncomingRemotePayload(data.payload);
-        } else {
+        } else if ((Date.now() - (state.lastStaffEditAt || 0)) >= STAFF_GUARD_MS) {
           await pushStateToSupabase();
         }
 
@@ -470,14 +620,14 @@
         updateSyncIndicator();
 
         supabaseClient
-          .channel('hk_board_state_channel')
+          .channel('finial_board_state_channel')
           .on(
             'postgres_changes',
             { event: '*', schema: 'public', table: 'hk_board_state', filter: `id=eq.${BOARD_ROW_ID}` },
             (event) => {
               const incomingPayload = event.new && event.new.payload;
               if (!incomingPayload) return;
-              if (Date.now() - lastLocalEditAt < 350 && isUserActivelyTypingNote()) return;
+              if (Date.now() - lastLocalEditAt < 350 && isUserActivelyTypingInput()) return;
               applyIncomingRemotePayload(incomingPayload);
             }
           )
@@ -552,6 +702,70 @@
 
     function getUser(userId) {
       return state.users.find(u => u.id === userId);
+    }
+
+    function hasAnyActivePins() {
+      return getActiveUsers().some(u => normalizePin(u.pin) !== '');
+    }
+
+    function renderLockScreen() {
+      const lockEl = document.getElementById('lockScreen');
+      const setupNotice = document.getElementById('lockSetupNotice');
+      const pinInput = document.getElementById('lockScreenPinInput');
+      if (!lockEl) return;
+
+      lockEl.classList.toggle('hidden', !isLocked);
+      if (isLocked) {
+        const pinsExist = hasAnyActivePins();
+        setupNotice?.classList.toggle('hidden', pinsExist);
+        if (pinInput) {
+          pinInput.value = '';
+          setTimeout(() => pinInput.focus(), 50);
+        }
+      }
+      updateSyncIndicator();
+    }
+
+    function lockBoard() {
+      isLocked = true;
+      try {
+        sessionStorage.removeItem(SESSION_UNLOCK_KEY);
+      } catch {}
+      closeModal();
+      expandedIds.clear();
+      renderLockScreen();
+    }
+
+    function submitLockScreenPin() {
+      const input = document.getElementById('lockScreenPinInput');
+      const entered = normalizePin(input?.value);
+      if (input) input.value = '';
+      if (!entered) return;
+
+      const matchedUser = getActiveUsers().find(u => normalizePin(u.pin) !== '' && normalizePin(u.pin) === entered);
+      if (!matchedUser) {
+        return;
+      }
+
+      isLocked = false;
+      try {
+        sessionStorage.setItem(SESSION_UNLOCK_KEY, matchedUser.id);
+      } catch {}
+      renderLockScreen();
+      completeUserSwitch(matchedUser);
+    }
+
+    function unlockForInitialSetup() {
+      if (hasAnyActivePins()) return;
+      const superuser = getActiveUsers().find(u => u.role === 'Superuser') || getActiveUsers()[0];
+      if (!superuser) return;
+      isLocked = false;
+      try {
+        sessionStorage.setItem(SESSION_UNLOCK_KEY, superuser.id);
+      } catch {}
+      state.activeTab = 'manage';
+      renderLockScreen();
+      completeUserSwitch(superuser);
     }
 
     function hasEffectivePriority(a) {
@@ -677,11 +891,13 @@
       render();
     }
 
-    function switchUser(userId) {
-      const chosen = state.users.find(u => u.id === userId && u.active !== false) || getActiveUsers()[0];
+    function completeUserSwitch(chosen) {
       if (!chosen) return;
       state.currentUserId = chosen.id;
       setDeviceUserId(chosen.id);
+      try {
+        sessionStorage.setItem(SESSION_UNLOCK_KEY, chosen.id);
+      } catch {}
       expandedIds.clear();
       inspectorCleanerFilter = 'all';
 
@@ -696,8 +912,68 @@
       }
 
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(state));
       render();
       showToast(`Signed in as ${chosen.name} (${chosen.role})`);
+    }
+
+    function switchUser(userId) {
+      const current = getCurrentUser();
+      const chosen = state.users.find(u => u.id === userId && u.active !== false);
+      if (!chosen || chosen.id === current?.id) {
+        renderHeader();
+        return;
+      }
+
+      const select = document.getElementById('userSwitcher');
+      if (select && current) select.value = current.id;
+
+      const targetPin = normalizePin(chosen.pin);
+      if (!targetPin) {
+        completeUserSwitch(chosen);
+        return;
+      }
+
+      openPinVerifyModal(chosen);
+    }
+
+    function openPinVerifyModal(targetUser) {
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Switch to ${esc(targetUser.name)}</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <p class="text-xs text-slate-600">
+          Enter PIN for <strong>${esc(targetUser.name)}</strong> (${esc(targetUser.role)}):
+        </p>
+        <input id="pinVerifyInput" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off"
+          placeholder="Enter PIN..."
+          onkeydown="if(event.key==='Enter'){event.preventDefault();submitPinVerify('${targetUser.id}');}"
+          class="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-center text-lg font-bold tracking-widest focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <div class="flex gap-2 pt-2">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">
+            Cancel
+          </button>
+          <button type="button" onclick="submitPinVerify('${targetUser.id}')"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">
+            Confirm
+          </button>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('pinVerifyInput')?.focus(), 40);
+    }
+
+    function submitPinVerify(targetUserId) {
+      const entered = normalizePin(document.getElementById('pinVerifyInput')?.value);
+      closeModal();
+      const targetUser = state.users.find(u => u.id === targetUserId && u.active !== false);
+      if (!targetUser || !entered) return;
+
+      if (normalizePin(targetUser.pin) !== entered) {
+        return;
+      }
+      completeUserSwitch(targetUser);
     }
 
     function setInspectorCleanerFilter(val) {
@@ -740,13 +1016,20 @@
             <input id="staffNameInput" type="text" value="${esc(existing?.name || '')}" placeholder="e.g., Alex Morgan"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1">Role</label>
-            <select id="staffRoleSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-              ${STAFF_ROLES.map(role => `
-                <option value="${role}" ${(existing?.role || 'Cleaner') === role ? 'selected' : ''}>${esc(role)}</option>
-              `).join('')}
-            </select>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Role</label>
+              <select id="staffRoleSelect" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+                ${STAFF_ROLES.map(role => `
+                  <option value="${role}" ${(existing?.role || 'Cleaner') === role ? 'selected' : ''}>${esc(role)}</option>
+                `).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Login PIN</label>
+              <input id="staffPinInput" type="text" inputmode="numeric" pattern="[0-9]*" value="${esc(existing?.pin || '')}" placeholder="e.g., 1234"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono" />
+            </div>
           </div>
           <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
             <input id="staffActiveChk" type="checkbox" ${existing ? (existing.active !== false ? 'checked' : '') : 'checked'} class="w-4 h-4 rounded" />
@@ -766,11 +1049,20 @@
       if (!isSuperuser()) return;
       const name = document.getElementById('staffNameInput')?.value.trim();
       const role = document.getElementById('staffRoleSelect')?.value || 'Cleaner';
+      const pin = normalizePin(document.getElementById('staffPinInput')?.value);
       const active = Boolean(document.getElementById('staffActiveChk')?.checked);
 
       if (!name) {
         alert('Please enter a staff member name.');
         return;
+      }
+
+      if (pin) {
+        const duplicateUser = state.users.find(u => u.id !== existingId && normalizePin(u.pin) === pin);
+        if (duplicateUser) {
+          alert(`PIN "${pin}" is already assigned to ${duplicateUser.name}. Please choose a unique PIN.`);
+          return;
+        }
       }
 
       if (existingId) {
@@ -783,6 +1075,7 @@
         }
         target.name = name;
         target.role = STAFF_ROLES.includes(role) ? role : 'Cleaner';
+        target.pin = pin;
         target.active = active;
 
         if (!active && state.currentUserId === existingId) {
@@ -792,6 +1085,7 @@
             setDeviceUserId(fallback.id);
           }
         }
+        markStaffEdited();
         closeModal();
         saveState();
         render();
@@ -801,8 +1095,10 @@
           id: uid('u'),
           name,
           role: STAFF_ROLES.includes(role) ? role : 'Cleaner',
+          pin,
           active
         });
+        markStaffEdited();
         closeModal();
         saveState();
         render();
@@ -838,6 +1134,7 @@
         }
       }
 
+      markStaffEdited();
       saveState();
       render();
       showToast(`${target.name} ${target.active ? 'reactivated' : 'deactivated'}.`);
@@ -871,6 +1168,7 @@
             setDeviceUserId(fallback.id);
           }
         }
+        markStaffEdited();
         saveState();
         render();
         showToast(`${target.name} deactivated (history preserved).`);
@@ -889,6 +1187,7 @@
           setDeviceUserId(fallback.id);
         }
       }
+      markStaffEdited();
       saveState();
       render();
       showToast(`${target.name} removed.`);
@@ -976,7 +1275,7 @@
         a.cleanedBy = getUser(a.assignedTo)?.name || '';
       }
 
-      expandedIds.clear();
+      expandedIds.delete(assignmentId);
       saveState();
       render();
       showToast(`Room ${room?.number || ''} marked V/I by ${user.name}.`);
@@ -1030,7 +1329,7 @@
         a.rejected = false;
         a.rejectedReason = '';
         if (user.role === 'Cleaner' || user.role === 'Support') {
-          expandedIds.clear();
+          expandedIds.delete(assignmentId);
           showToast(`Room ${room?.number || ''} marked V/C & sent to Inspector.`);
         }
       }
@@ -1045,7 +1344,7 @@
         a.rejected = false;
         a.rejectedReason = '';
         if (user.role === 'Cleaner' || user.role === 'Support') {
-          expandedIds.clear();
+          expandedIds.delete(assignmentId);
           showToast(`Room ${room?.number || ''} marked ARC & sent to Inspector.`);
         }
       }
@@ -1061,7 +1360,7 @@
           a.deepClean = false;
           a.fullClean = false;
         }
-        expandedIds.clear();
+        expandedIds.delete(assignmentId);
         showToast(`Stayover ${room?.number || ''} marked ${nextStatus} & moved to Completed.`);
       }
 
@@ -1074,13 +1373,13 @@
         a.vip = false;
         a.deepClean = false;
         a.fullClean = false;
-        expandedIds.clear();
+        expandedIds.delete(assignmentId);
       }
 
       if (nextStatus === 'Rolled') {
         a.assignedTo = null;
         a.inspectedBy = user.name;
-        expandedIds.clear();
+        expandedIds.delete(assignmentId);
         showToast(`Room ${room?.number || ''} marked Rolled & Unassigned.`);
       }
 
@@ -1106,7 +1405,7 @@
         a.deepClean = false;
         a.fullClean = false;
       }
-      expandedIds.clear();
+      expandedIds.delete(assignmentId);
       saveState();
       render();
       showToast(`Room ${room?.number || ''} DND verified at ${a.dndVerifiedAt} & moved to Completed.`);
@@ -1140,7 +1439,7 @@
         a.tasks.forEach(t => { t.done = false; });
       }
 
-      expandedIds.clear();
+      expandedIds.delete(assignmentId);
       saveState();
       render();
       showToast(`Undid completion for Room ${room?.number || ''} — returned to active board.`);
@@ -1166,7 +1465,7 @@
       if (a.prevDeepClean !== null && a.prevDeepClean !== undefined) a.deepClean = a.prevDeepClean;
       if (a.prevFullClean !== null && a.prevFullClean !== undefined) a.fullClean = a.prevFullClean;
 
-      expandedIds.clear();
+      expandedIds.delete(assignmentId);
       saveState();
       render();
       showToast(`Inspection undone for Room ${room?.number || ''} — returned to awaiting inspection.`);
@@ -1222,6 +1521,7 @@
       a.note = val;
       lastLocalEditAt = Date.now();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(state));
 
       if (noteSaveTimers.has(assignmentId)) {
         clearTimeout(noteSaveTimers.get(assignmentId));
@@ -1359,7 +1659,7 @@
       a.rejected = true;
       a.rejectedReason = reason;
 
-      expandedIds.clear();
+      expandedIds.delete(assignmentId);
       closeModal();
       saveState();
       render();
@@ -2447,7 +2747,8 @@
       const matchingRooms = state.assignments.filter(a => {
         if (a.status === 'Rolled') return false;
         if (isCleaner) {
-          return a.assignedTo === user.id && isCompletedForUserQueue(a, user);
+          const belongsToCleaner = a.assignedTo === user.id || a.cleanedBy === user.name;
+          return belongsToCleaner && isCompletedForUserQueue(a, user);
         }
         return isStayoverCompletedAllViews(a) || a.inspectorCompleted || a.status === 'V/I';
       });
@@ -2465,7 +2766,7 @@
         : state.assignments.filter(a => a.status === 'Rolled').sort(compareRoomNumOnly);
 
       const completedTasks = state.standaloneTasks.filter(t => {
-        if (isCleaner && t.assignedTo !== user.id) return false;
+        if (isCleaner && t.assignedTo !== user.id && t.completedBy !== user.name) return false;
         return t.done;
       });
 
@@ -2500,7 +2801,7 @@
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">MOD (Manager on Duty)</label>
             <input type="text" value="${esc(state.modName || '')}"
-              oninput="state.modName = this.value; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); renderHeader();"
+              oninput="state.modName = this.value; localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(state)); renderHeader();"
               onblur="pushStateToSupabase();"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
@@ -2536,6 +2837,7 @@
                       <span class="font-extrabold ${isActive ? 'text-slate-900' : 'line-through text-slate-400'}">${esc(u.name)}</span>
                       <span class="text-slate-400 mx-1">|</span>
                       <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[11px]">${esc(u.role)}</span>
+                      ${u.pin ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 font-mono font-bold text-[10px]">PIN: ${esc(u.pin)}</span>` : `<span class="ml-1 text-[10px] text-slate-400 italic">No PIN</span>`}
                       ${!isActive ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">Inactive</span>` : ''}
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
@@ -2667,6 +2969,7 @@
     }
 
     function render() {
+      renderLockScreen();
       renderHeader();
       renderNav();
 
