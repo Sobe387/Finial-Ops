@@ -3,7 +3,47 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Housekeeping Ops" />
   <title>Housekeeping Ops Board</title>
+  <script>
+    (function setupWebAppManifestAndIcon() {
+      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0f172a"/><circle cx="132" cy="142" r="24" fill="#34d399"/><text x="256" y="295" text-anchor="middle" font-family="Arial, sans-serif" font-size="168" font-weight="800" fill="#ffffff">HK</text></svg>`;
+      const iconDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgIcon);
+
+      const appleIcon = document.createElement('link');
+      appleIcon.rel = 'apple-touch-icon';
+      appleIcon.href = iconDataUrl;
+      document.head.appendChild(appleIcon);
+
+      const manifest = {
+        name: 'Housekeeping Ops Board',
+        short_name: 'Housekeeping Ops',
+        description: 'Housekeeping operations and room turnover board',
+        start_url: '.',
+        scope: '.',
+        display: 'standalone',
+        background_color: '#f1f5f9',
+        theme_color: '#0f172a',
+        icons: [
+          {
+            src: iconDataUrl,
+            sizes: '192x192 512x512',
+            type: 'image/svg+xml',
+            purpose: 'any'
+          }
+        ]
+      };
+
+      const manifestLink = document.createElement('link');
+      manifestLink.rel = 'manifest';
+      manifestLink.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
+      document.head.appendChild(manifestLink);
+    })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
@@ -685,7 +725,6 @@
       showToast('Day cleared — nothing assigned.');
     }
 
-    // --- Staff & Role Management (Superuser) ---
     function openStaffModal(userId = null) {
       if (!isSuperuser()) return;
       const existing = userId ? getUser(userId) : null;
