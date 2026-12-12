@@ -7,11 +7,11 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Housekeeping Ops" />
-  <title>Housekeeping Ops Board</title>
+  <meta name="apple-mobile-web-app-title" content="Finial Ops" />
+  <title>Finial Ops Board</title>
   <script>
     (function setupWebAppManifestAndIcon() {
-      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0f172a"/><circle cx="132" cy="142" r="24" fill="#34d399"/><text x="256" y="295" text-anchor="middle" font-family="Arial, sans-serif" font-size="168" font-weight="800" fill="#ffffff">HK</text></svg>`;
+      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0f172a"/><circle cx="132" cy="142" r="24" fill="#34d399"/><text x="256" y="295" text-anchor="middle" font-family="Arial, sans-serif" font-size="168" font-weight="800" fill="#ffffff">HF</text></svg>`;
       const iconDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgIcon);
 
       const appleIcon = document.createElement('link');
@@ -20,9 +20,9 @@
       document.head.appendChild(appleIcon);
 
       const manifest = {
-        name: 'Housekeeping Ops Board',
-        short_name: 'Housekeeping Ops',
-        description: 'Housekeeping operations and room turnover board',
+        name: 'Finial Ops Board',
+        short_name: 'Finial Ops',
+        description: 'Finial Ops room turnover and operations board',
         start_url: '.',
         scope: '.',
         display: 'standalone',
@@ -123,7 +123,7 @@
       <div>
         <div class="flex items-center gap-2">
           <span id="syncDot" class="inline-block w-2.5 h-2.5 rounded-full bg-amber-400"></span>
-          <h1 class="font-bold text-base tracking-tight">Housekeeping Ops</h1>
+          <h1 class="font-bold text-base tracking-tight">Finial Ops</h1>
         </div>
         <p id="headerSubtitle" class="text-[11px] text-slate-300"></p>
       </div>
@@ -1935,7 +1935,7 @@
       document.getElementById('printReport').innerHTML = `
         <div class="flex items-baseline justify-between border-b-2 border-slate-900 pb-2 mb-2">
           <div>
-            <h1 class="text-xl font-bold">End of Day (EOD) Housekeeping Report</h1>
+            <h1 class="text-xl font-bold">End of Day (EOD) Finial Ops Report</h1>
             <p class="text-xs text-slate-600">${esc(todayDateString())}</p>
           </div>
           <div class="text-sm font-bold">MOD: ${esc(state.modName || '—')}</div>
