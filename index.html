@@ -235,7 +235,8 @@
     const SESSION_UNLOCK_KEY = 'finial_ops_session_unlocked_v1';
     const STAFF_GUARD_MS = 15000;
     const ROOM_GUARD_MS = 15000;
-    const PUSH_DEBOUNCE_MS = 600;
+    const PUSH_DEBOUNCE_MS = 500;
+    const CLIENT_SESSION_ID = `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
     const STAFF_ROLES = ['Cleaner', 'Inspector', 'Support', 'Superuser', 'Maintenance', 'Maint Supervisor'];
     const MAINTENANCE_ROLES = ['Maintenance', 'Maint Supervisor'];
@@ -250,6 +251,7 @@
         currentUserId: 'u_inspector',
         activeTab: 'dashboard',
         modName: 'Bri Holloway',
+        boardEpoch: 1,
         lastStaffEditAt: 0,
         lastRoomEditAt: 0,
         users: [
@@ -274,7 +276,7 @@
             lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null,
             note: '', cleanedBy: '', inspectedBy: '',
             vcAt: null, viAt: null, inspectorCompleted: false,
-            rejected: false, rejectedReason: '', lastEditedAt: 0,
+            rejected: false, rejectedReason: '', lastEditedAt: 0, rev: 1,
             prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
             prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
             tasks: [
@@ -289,7 +291,7 @@
             lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null,
             note: '', cleanedBy: '', inspectedBy: '',
             vcAt: null, viAt: null, inspectorCompleted: false,
-            rejected: false, rejectedReason: '', lastEditedAt: 0,
+            rejected: false, rejectedReason: '', lastEditedAt: 0, rev: 1,
             prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
             prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
             tasks: []
@@ -301,7 +303,7 @@
             lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null,
             note: '', cleanedBy: 'MJ Webb', inspectedBy: '',
             vcAt: '10:15 AM', viAt: null, inspectorCompleted: false,
-            rejected: false, rejectedReason: '', lastEditedAt: 0,
+            rejected: false, rejectedReason: '', lastEditedAt: 0, rev: 1,
             prevStatus: 'DUE', prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
             prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
             tasks: []
@@ -313,7 +315,7 @@
             lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null,
             note: '', cleanedBy: '', inspectedBy: '',
             vcAt: null, viAt: null, inspectorCompleted: false,
-            rejected: false, rejectedReason: '', lastEditedAt: 0,
+            rejected: false, rejectedReason: '', lastEditedAt: 0, rev: 1,
             prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
             prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
             tasks: [
@@ -327,7 +329,7 @@
             lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null,
             note: '', cleanedBy: '', inspectedBy: '',
             vcAt: null, viAt: null, inspectorCompleted: false,
-            rejected: false, rejectedReason: '', lastEditedAt: 0,
+            rejected: false, rejectedReason: '', lastEditedAt: 0, rev: 1,
             prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
             prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
             tasks: []
@@ -370,6 +372,7 @@
     function normalizeState(parsed) {
       const fallback = createInitialState();
       const merged = { ...fallback, ...(parsed || {}) };
+      merged.boardEpoch = Number(parsed?.boardEpoch) || 1;
       merged.lastStaffEditAt = Number(parsed?.lastStaffEditAt) || 0;
       merged.lastRoomEditAt = Number(parsed?.lastRoomEditAt) || 0;
       merged.users = (Array.isArray(parsed?.users) && parsed.users.length ? parsed.users : fallback.users).map(u => ({
@@ -378,17 +381,23 @@
         active: u.active !== false,
         pin: normalizePin(u.pin)
       }));
-      merged.assignments = (merged.assignments || []).map(a => ({
-        sheetsChanged: false,
-        rolledFromStatus: '',
-        nsVerifiedAt: null,
-        prevNsVerifiedAt: null,
-        lastEditedAt: Number(a.lastEditedAt) || 0,
-        ooo: a.status === 'OOO' ? true : Boolean(a.ooo),
-        status: a.status === 'OOO' ? (a.assignedTo ? 'DUE' : 'V/D') : a.status,
-        ...a,
-        ...(a.status === 'OOO' ? { ooo: true, status: a.assignedTo ? 'DUE' : 'V/D' } : {})
-      }));
+      merged.assignments = (merged.assignments || []).map(a => {
+        const normalizedStatus = a.status === 'OOO' ? (a.assignedTo ? 'DUE' : 'V/D') : a.status;
+        const isVI = normalizedStatus === 'V/I' || Boolean(a.inspectorCompleted);
+        return {
+          sheetsChanged: false,
+          rolledFromStatus: '',
+          nsVerifiedAt: null,
+          prevNsVerifiedAt: null,
+          lastEditedAt: Number(a.lastEditedAt) || 0,
+          rev: Math.max(1, Number(a.rev) || 1),
+          ooo: a.status === 'OOO' ? true : Boolean(a.ooo),
+          ...a,
+          status: isVI && a.sectionType === 'Turnover' ? 'V/I' : normalizedStatus,
+          inspectorCompleted: isVI && a.sectionType === 'Turnover' ? true : Boolean(a.inspectorCompleted),
+          ...(a.status === 'OOO' ? { ooo: true, status: a.assignedTo ? 'DUE' : 'V/D' } : {})
+        };
+      });
 
       const deviceUser = getDeviceUserId();
       const candidateId = deviceUser || merged.currentUserId;
@@ -420,6 +429,8 @@
     let pushInFlight = false;
     let queuedPushAfterFlight = false;
     let lastPushedSignature = '';
+    let latestLocalWriteId = '';
+    let unconfirmedLocalAssignmentRevs = new Map();
 
     // Local-only draft store for note modal edits (never pushed until Save is pressed)
     const noteModalDrafts = new Map();
@@ -435,6 +446,8 @@
       state.lastRoomEditAt = now;
       if (assignment) {
         assignment.lastEditedAt = now;
+        assignment.rev = (Number(assignment.rev) || 1) + 1;
+        unconfirmedLocalAssignmentRevs.set(assignment.id, assignment.rev);
       }
     }
 
@@ -495,8 +508,11 @@
       }
     }
 
-    function buildSyncablePayload() {
+    function buildSyncablePayload(writeId = '') {
       return {
+        clientSessionId: CLIENT_SESSION_ID,
+        clientWriteId: writeId || latestLocalWriteId,
+        boardEpoch: Number(state.boardEpoch) || 1,
         modName: state.modName,
         lastStaffEditAt: state.lastStaffEditAt,
         lastRoomEditAt: state.lastRoomEditAt,
@@ -507,6 +523,17 @@
       };
     }
 
+    function getComparableSignature(payloadObj) {
+      return JSON.stringify({
+        boardEpoch: Number(payloadObj?.boardEpoch) || 1,
+        modName: payloadObj?.modName || '',
+        users: payloadObj?.users || [],
+        rooms: payloadObj?.rooms || [],
+        assignments: payloadObj?.assignments || [],
+        standaloneTasks: payloadObj?.standaloneTasks || []
+      });
+    }
+
     async function pushStateToSupabase() {
       if (!supabaseClient || applyingRemoteState) return;
       if (pushInFlight) {
@@ -514,8 +541,10 @@
         return;
       }
 
-      const payloadToSend = buildSyncablePayload();
-      const sig = JSON.stringify(payloadToSend);
+      const writeId = `${CLIENT_SESSION_ID}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      latestLocalWriteId = writeId;
+      const payloadToSend = buildSyncablePayload(writeId);
+      const sig = getComparableSignature(payloadToSend);
       if (sig === lastPushedSignature) return;
 
       pushInFlight = true;
@@ -616,13 +645,29 @@
         const la = localMap.get(ra.id);
         if (!la) return ra;
 
-        const localEditedRecently = (now - (la.lastEditedAt || 0)) < ROOM_GUARD_MS;
-        const localHasNewerStamp = (la.lastEditedAt || 0) > (ra.lastEditedAt || 0);
+        const localRev = Number(la.rev) || 1;
+        const remoteRev = Number(ra.rev) || 1;
+        const unconfirmedRev = unconfirmedLocalAssignmentRevs.get(ra.id) || 0;
 
-        if (localEditedRecently || localHasNewerStamp) {
+        // Clear unconfirmed marker once remote catches up to our revision
+        if (remoteRev >= unconfirmedRev) {
+          unconfirmedLocalAssignmentRevs.delete(ra.id);
+        }
+
+        // Prevent a stale ARC/V/C remote snapshot from bumping an already-verified V/I room out of Completed
+        const localIsVerified = Boolean(la.inspectorCompleted || la.status === 'V/I');
+        const remoteIsUnverifiedARC = !ra.inspectorCompleted && (ra.status === 'ARC' || ra.status === 'V/C');
+        const protectVerifiedFromStaleARC = localIsVerified && remoteIsUnverifiedARC && localRev >= remoteRev;
+
+        const hasUnconfirmedLocalEdit = unconfirmedRev > 0 && localRev > remoteRev;
+        const localHasHigherRev = localRev > remoteRev;
+
+        if (hasUnconfirmedLocalEdit || localHasHigherRev || protectVerifiedFromStaleARC) {
+          const nextRev = Math.max(localRev, remoteRev);
           const candidate = {
             ...ra,
             ...la,
+            rev: nextRev,
             lastEditedAt: Math.max(la.lastEditedAt || 0, ra.lastEditedAt || 0)
           };
           if (JSON.stringify(candidate) !== JSON.stringify(ra)) {
@@ -630,13 +675,19 @@
           }
           return candidate;
         }
+
         return ra;
       });
 
+      // Keep brand-new locally created rooms until confirmed in remote state
       (localAssignments || []).forEach(la => {
-        if (!remoteMap.has(la.id) && (now - (la.lastEditedAt || 0)) < ROOM_GUARD_MS) {
-          merged.push(la);
-          keptLocal = true;
+        if (!remoteMap.has(la.id)) {
+          const isUnconfirmedNew = unconfirmedLocalAssignmentRevs.has(la.id);
+          const recentlyCreated = (now - (la.lastEditedAt || 0)) < ROOM_GUARD_MS;
+          if (isUnconfirmedNew || recentlyCreated) {
+            merged.push(la);
+            keptLocal = true;
+          }
         }
       });
 
@@ -645,28 +696,52 @@
 
     function applyIncomingRemotePayload(incomingPayload) {
       if (!incomingPayload) return;
+
+      // Ignore our own echoes when no newer edits exist
+      if (
+        incomingPayload.clientSessionId === CLIENT_SESSION_ID &&
+        incomingPayload.clientWriteId &&
+        incomingPayload.clientWriteId === latestLocalWriteId &&
+        !pushInFlight &&
+        !pushDebounceTimer
+      ) {
+        syncStatus = 'live';
+        updateSyncIndicator();
+        return;
+      }
+
       const prevUsers = state.users;
       const prevAssignments = state.assignments;
       const prevStaffEditAt = state.lastStaffEditAt || 0;
       const prevRoomEditAt = state.lastRoomEditAt || 0;
+      const prevEpoch = Number(state.boardEpoch) || 1;
       const deviceUserId = getDeviceUserId() || state.currentUserId;
       const activeTab = state.activeTab;
 
       applyingRemoteState = true;
       const incomingNormalized = normalizeState(incomingPayload);
+      const incomingEpoch = Number(incomingNormalized.boardEpoch) || 1;
+
       const userMerge = mergeProtectedUsers(
         prevUsers,
         incomingNormalized.users,
         prevStaffEditAt,
         incomingNormalized.lastStaffEditAt || 0
       );
-      const assignmentMerge = mergeProtectedAssignments(
-        prevAssignments,
-        incomingNormalized.assignments
-      );
+
+      // If a newer Clear Day epoch arrived from remote, accept the clean board instead of resurrecting cleared rooms
+      const assignmentMerge = incomingEpoch > prevEpoch
+        ? { assignments: incomingNormalized.assignments, keptLocal: false }
+        : mergeProtectedAssignments(prevAssignments, incomingNormalized.assignments);
+
+      if (incomingEpoch > prevEpoch) {
+        unconfirmedLocalAssignmentRevs.clear();
+        noteModalDrafts.clear();
+      }
 
       state = {
         ...incomingNormalized,
+        boardEpoch: Math.max(prevEpoch, incomingEpoch),
         users: userMerge.users,
         assignments: assignmentMerge.assignments,
         lastStaffEditAt: Math.max(prevStaffEditAt, incomingNormalized.lastStaffEditAt || 0),
@@ -684,9 +759,9 @@
       updateSyncIndicator();
 
       if (userMerge.keptLocal || assignmentMerge.keptLocal) {
-        schedulePushToSupabase(350);
+        schedulePushToSupabase(250);
       } else {
-        lastPushedSignature = JSON.stringify(buildSyncablePayload());
+        lastPushedSignature = getComparableSignature(buildSyncablePayload());
       }
 
       if (isLocked) {
@@ -740,7 +815,6 @@
             (event) => {
               const incomingPayload = event.new && event.new.payload;
               if (!incomingPayload) return;
-              if (Date.now() - lastLocalEditAt < 350 && isUserActivelyTypingInput()) return;
               applyIncomingRemotePayload(incomingPayload);
             }
           )
@@ -1061,7 +1135,6 @@
       return numA.localeCompare(numB, undefined, { numeric: true, sensitivity: 'base' });
     }
 
-    // Priority/rush rooms no longer jump to the top; rooms stay in ascending room-number order.
     function compareBoardRooms(a, b) {
       return compareRoomNumOnly(a, b);
     }
@@ -1200,9 +1273,11 @@
     function clearDay() {
       if (!isInspectorOrSuperuser()) return;
       if (!confirm('Clear Day? This will unassign all rooms and tasks and reset statuses for a fresh day.')) return;
+      state.boardEpoch = (Number(state.boardEpoch) || 1) + 1;
       state.assignments = [];
       state.standaloneTasks = [];
       state.lastRoomEditAt = Date.now();
+      unconfirmedLocalAssignmentRevs.clear();
       noteModalDrafts.clear();
       expandedIds.clear();
       if (state.activeTab === 'my_tasks') state.activeTab = 'board';
@@ -1416,7 +1491,7 @@
         a.ooo = !a.ooo;
         markRoomEdited(a);
         const room = getRoom(a.roomId);
-        saveState();
+        saveState(true);
         render();
         showToast(`Room ${room?.number || ''} OOO ${a.ooo ? 'enabled' : 'removed'}.`);
         return;
@@ -1432,7 +1507,7 @@
           a.inspectorCompleted = false;
         }
         markRoomEdited(a);
-        saveState();
+        saveState(true);
         render();
         return;
       }
@@ -1496,7 +1571,7 @@
 
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
-      saveState();
+      saveState(true);
       render();
       showToast(`Room ${room?.number || ''} marked V/I by ${user.name}.`);
     }
@@ -1609,7 +1684,7 @@
       }
 
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1633,7 +1708,7 @@
       }
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
-      saveState();
+      saveState(true);
       render();
       showToast(`Room ${room?.number || ''} DND verified at ${a.dndVerifiedAt} & moved to Completed.`);
     }
@@ -1658,7 +1733,7 @@
       }
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
-      saveState();
+      saveState(true);
       render();
       showToast(`Room ${room?.number || ''} N/S verified at ${a.nsVerifiedAt} & moved to Completed.`);
     }
@@ -1695,7 +1770,7 @@
 
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
-      saveState();
+      saveState(true);
       render();
       showToast(`Undid completion for Room ${room?.number || ''} — returned to active board.`);
     }
@@ -1722,7 +1797,7 @@
 
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
-      saveState();
+      saveState(true);
       render();
       showToast(`Inspection undone for Room ${room?.number || ''} — returned to awaiting inspection.`);
     }
@@ -1732,7 +1807,7 @@
       if (!a || isRoomCompletedState(a)) return;
       a.priority = !a.priority;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1741,7 +1816,7 @@
       if (!a || isRoomCompletedState(a)) return;
       a.vip = !a.vip;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1750,7 +1825,7 @@
       if (!a || isRoomCompletedState(a)) return;
       a.deepClean = !a.deepClean;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1759,7 +1834,7 @@
       if (!a || isRoomCompletedState(a)) return;
       a.fullClean = !a.fullClean;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1769,12 +1844,10 @@
       if (isSupport(getCurrentUser())) return;
       a.sheetsChanged = !a.sheetsChanged;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
-    // Local-only note modal: prepopulates existing note (or prior un-saved draft for this modal session),
-    // makes zero network calls while typing or on Cancel, and only writes when Save is clicked.
     function openNoteModal(assignmentId) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
@@ -1867,7 +1940,7 @@
       }
 
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1878,7 +1951,7 @@
       if (!t) return;
       t.done = !t.done;
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1892,7 +1965,7 @@
       a.tasks.push({ id: uid('t'), text, done: false });
       input.value = '';
       markRoomEdited(a);
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1902,7 +1975,7 @@
       t.done = !t.done;
       t.completedAt = t.done ? nowTime() : null;
       t.completedBy = t.done ? getCurrentUser().name : '';
-      saveState();
+      saveState(true);
       render();
     }
 
@@ -1970,7 +2043,7 @@
       markRoomEdited(a);
       expandedIds.delete(assignmentId);
       closeModal();
-      saveState();
+      saveState(true);
       render();
       showToast(`Room ${room?.number || ''} rejected & returned to cleaner.`);
     }
@@ -2011,7 +2084,7 @@
       (a.tasks || []).forEach(t => { t.done = true; });
       markRoomEdited(a);
       closeModal();
-      saveState();
+      saveState(true);
 
       if (targetAction === 'INSPECT_COMPLETE') {
         completeTurnoverAsInspector(assignmentId);
@@ -2299,6 +2372,7 @@
         rejected: false,
         rejectedReason: '',
         lastEditedAt: Date.now(),
+        rev: 1,
         prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
         prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
         tasks: draftRoomTasks.map(t => ({ ...t }))
@@ -2306,9 +2380,10 @@
 
       state.assignments.push(newAssignment);
       state.lastRoomEditAt = newAssignment.lastEditedAt;
+      unconfirmedLocalAssignmentRevs.set(newAssignment.id, newAssignment.rev);
 
       closeModal();
-      saveState();
+      saveState(true);
       render();
       showToast('Room assigned.');
     }
@@ -2356,7 +2431,7 @@
         completedBy: ''
       });
       closeModal();
-      saveState();
+      saveState(true);
       render();
       showToast('Task added.');
     }
@@ -2439,7 +2514,7 @@
       }
 
       closeModal();
-      saveState();
+      saveState(true);
       render();
       showToast('Master room saved.');
     }
@@ -2451,7 +2526,7 @@
       state.rooms = state.rooms.filter(item => item.id !== roomId);
       state.assignments = state.assignments.filter(a => a.roomId !== roomId);
       state.lastRoomEditAt = Date.now();
-      saveState();
+      saveState(true);
       render();
       showToast('Room deleted.');
     }
@@ -3211,7 +3286,7 @@
             <label class="block text-xs font-semibold text-slate-700 mb-1">MOD (Manager on Duty)</label>
             <input type="text" value="${esc(state.modName || '')}"
               oninput="state.modName = this.value; persistLocalOnly(); renderHeader();"
-              onblur="saveState();"
+              onblur="saveState(true);"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
 
