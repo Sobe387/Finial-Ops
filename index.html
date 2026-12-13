@@ -679,12 +679,12 @@
         return ra;
       });
 
-      // Keep brand-new locally created rooms until confirmed in remote state
+      // Keep any locally created rooms (including unassigned rooms) until remote confirms them
       (localAssignments || []).forEach(la => {
         if (!remoteMap.has(la.id)) {
-          const isUnconfirmedNew = unconfirmedLocalAssignmentRevs.has(la.id);
+          const isUnconfirmedNew = unconfirmedLocalAssignmentRevs.has(la.id) || pushInFlight || Boolean(pushDebounceTimer);
           const recentlyCreated = (now - (la.lastEditedAt || 0)) < ROOM_GUARD_MS;
-          if (isUnconfirmedNew || recentlyCreated) {
+          if (isUnconfirmedNew || recentlyCreated || (Number(la.lastEditedAt) || 0) > (state.lastRoomEditAt || 0) - 5000) {
             merged.push(la);
             keptLocal = true;
           }
@@ -703,7 +703,8 @@
         incomingPayload.clientWriteId &&
         incomingPayload.clientWriteId === latestLocalWriteId &&
         !pushInFlight &&
-        !pushDebounceTimer
+        !pushDebounceTimer &&
+        unconfirmedLocalAssignmentRevs.size === 0
       ) {
         syncStatus = 'live';
         updateSyncIndicator();
@@ -758,8 +759,9 @@
       syncStatus = 'live';
       updateSyncIndicator();
 
-      if (userMerge.keptLocal || assignmentMerge.keptLocal) {
-        schedulePushToSupabase(250);
+      if (userMerge.keptLocal || assignmentMerge.keptLocal || unconfirmedLocalAssignmentRevs.size > 0) {
+        lastPushedSignature = '';
+        schedulePushToSupabase(200);
       } else {
         lastPushedSignature = getComparableSignature(buildSyncablePayload());
       }
@@ -1136,6 +1138,11 @@
     }
 
     function compareBoardRooms(a, b) {
+      if (isInspectorOrSuperuser(getCurrentUser())) {
+        const aAssigned = a.assignedTo ? 0 : 1;
+        const bAssigned = b.assignedTo ? 0 : 1;
+        if (aAssigned !== bAssigned) return aAssigned - bAssigned;
+      }
       return compareRoomNumOnly(a, b);
     }
 
@@ -2381,11 +2388,12 @@
       state.assignments.push(newAssignment);
       state.lastRoomEditAt = newAssignment.lastEditedAt;
       unconfirmedLocalAssignmentRevs.set(newAssignment.id, newAssignment.rev);
+      lastPushedSignature = '';
 
       closeModal();
       saveState(true);
       render();
-      showToast('Room assigned.');
+      showToast(assignedTo ? 'Room assigned.' : 'Unassigned room added.');
     }
 
     function openAddStandaloneTaskModal() {
