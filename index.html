@@ -97,6 +97,17 @@
     .flash-red {
       animation: flashRed 1.15s ease-in-out infinite;
     }
+    @keyframes pulseKeepBg {
+      0%, 100% {
+        opacity: 1;
+      }
+      50% {
+        opacity: 0.68;
+      }
+    }
+    .flash-unassigned {
+      animation: pulseKeepBg 1.2s ease-in-out infinite;
+    }
     @media print {
       body {
         background: #ffffff !important;
@@ -173,10 +184,6 @@
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
-        <button id="dashboardBtn" type="button" onclick="openTeamDashboard()"
-          class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">
-          Hub
-        </button>
         <button id="clearDayBtn" onclick="clearDay()"
           class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">
           Clear Day
@@ -221,7 +228,7 @@
     </div>
   </div>
 
-  <!-- Printable EOD Report -->
+  <!-- Printable EOD / Order Report -->
   <div id="printReport" class="hidden print-only p-6 text-slate-900 bg-white max-w-4xl mx-auto"></div>
 
   <script>
@@ -242,11 +249,38 @@
     const MAINTENANCE_ROLES = ['Maintenance', 'Maint Supervisor'];
     const INSPECTOR_TURNOVER_STATUSES = ['DUE', 'V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO', 'Rolled', 'OOO'];
     const CLEANER_TURNOVER_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO'];
-    const SUPPORT_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'ARC'];
+    const SUPPORT_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC'];
     const STAYOVER_STATUSES = ['DND', 'N/S'];
     const LCO_TIMES = ['11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM', '3:00 PM'];
+    const ORDER_STATUSES = ['Needed', 'Ordered', 'Delayed', 'Back-Order', 'Received', 'Not Arrived', 'Wishlist'];
+
+    function formatShortDate(dateObj = new Date()) {
+      return dateObj.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+    }
+
+    function getUpcomingMondayDateString(fromDate = new Date()) {
+      const d = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
+      const day = d.getDay(); // 0 = Sun, 1 = Mon, ...
+      const daysUntilNextMonday = day === 0 ? 1 : (8 - day);
+      d.setDate(d.getDate() + daysUntilNextMonday);
+      return formatShortDate(d);
+    }
+
+    function isMondayToday(dateObj = new Date()) {
+      return dateObj.getDay() === 1;
+    }
+
+    function createDefaultOrderSheet(mondayLabel = getUpcomingMondayDateString()) {
+      return {
+        id: uid('sheet'),
+        mondayDate: mondayLabel,
+        createdAt: formatShortDate(),
+        items: []
+      };
+    }
 
     function createInitialState() {
+      const initialSheet = createDefaultOrderSheet();
       return {
         currentUserId: 'u_inspector',
         activeTab: 'dashboard',
@@ -344,7 +378,9 @@
             id: 'st_2', title: 'Empty 3rd Floor hallway trash bins',
             assignedTo: 'u_inspector', done: false, completedAt: null, completedBy: ''
           }
-        ]
+        ],
+        orderSheets: [initialSheet],
+        activeOrderSheetId: initialSheet.id
       };
     }
 
@@ -367,6 +403,33 @@
 
     function normalizePin(rawPin) {
       return String(rawPin ?? '').trim();
+    }
+
+    function normalizeOrderItem(item) {
+      const status = ORDER_STATUSES.includes(item?.status) ? item.status : 'Needed';
+      const qty = Math.max(1, parseInt(item?.qty, 10) || 1);
+      return {
+        id: item?.id || uid('ord'),
+        name: String(item?.name || '').trim(),
+        qty,
+        status,
+        orderedDate: item?.orderedDate || '',
+        orderedTime: item?.orderedTime || ''
+      };
+    }
+
+    function normalizeOrderSheets(rawSheets, rawActiveId) {
+      const sheets = (Array.isArray(rawSheets) && rawSheets.length ? rawSheets : [createDefaultOrderSheet()]).map(s => ({
+        id: s?.id || uid('sheet'),
+        mondayDate: s?.mondayDate || getUpcomingMondayDateString(),
+        createdAt: s?.createdAt || formatShortDate(),
+        items: Array.isArray(s?.items) ? s.items.map(normalizeOrderItem).filter(i => i.name) : []
+      }));
+      const activeSheet = sheets.find(s => s.id === rawActiveId) || sheets[sheets.length - 1];
+      return {
+        orderSheets: sheets,
+        activeOrderSheetId: activeSheet.id
+      };
     }
 
     function normalizeState(parsed) {
@@ -398,6 +461,10 @@
           ...(a.status === 'OOO' ? { ooo: true, status: a.assignedTo ? 'DUE' : 'V/D' } : {})
         };
       });
+
+      const orderNorm = normalizeOrderSheets(parsed?.orderSheets, parsed?.activeOrderSheetId);
+      merged.orderSheets = orderNorm.orderSheets;
+      merged.activeOrderSheetId = orderNorm.activeOrderSheetId;
 
       const deviceUser = getDeviceUserId();
       const candidateId = deviceUser || merged.currentUserId;
@@ -432,9 +499,10 @@
     let latestLocalWriteId = '';
     let unconfirmedLocalAssignmentRevs = new Map();
 
-    // Local-only draft store for note modal edits (never pushed until Save is pressed)
+    // Local-only draft stores (never pushed until Save/Confirm is pressed)
     const noteModalDrafts = new Map();
     let activeNoteModalAssignmentId = null;
+    let draftRoomTasks = [];
     let lastLocalEditAt = 0;
 
     function markStaffEdited() {
@@ -519,7 +587,9 @@
         users: state.users,
         rooms: state.rooms,
         assignments: state.assignments,
-        standaloneTasks: state.standaloneTasks
+        standaloneTasks: state.standaloneTasks,
+        orderSheets: state.orderSheets,
+        activeOrderSheetId: state.activeOrderSheetId
       };
     }
 
@@ -530,7 +600,9 @@
         users: payloadObj?.users || [],
         rooms: payloadObj?.rooms || [],
         assignments: payloadObj?.assignments || [],
-        standaloneTasks: payloadObj?.standaloneTasks || []
+        standaloneTasks: payloadObj?.standaloneTasks || [],
+        orderSheets: payloadObj?.orderSheets || [],
+        activeOrderSheetId: payloadObj?.activeOrderSheetId || ''
       });
     }
 
@@ -649,12 +721,10 @@
         const remoteRev = Number(ra.rev) || 1;
         const unconfirmedRev = unconfirmedLocalAssignmentRevs.get(ra.id) || 0;
 
-        // Clear unconfirmed marker once remote catches up to our revision
         if (remoteRev >= unconfirmedRev) {
           unconfirmedLocalAssignmentRevs.delete(ra.id);
         }
 
-        // Prevent a stale ARC/V/C remote snapshot from bumping an already-verified V/I room out of Completed
         const localIsVerified = Boolean(la.inspectorCompleted || la.status === 'V/I');
         const remoteIsUnverifiedARC = !ra.inspectorCompleted && (ra.status === 'ARC' || ra.status === 'V/C');
         const protectVerifiedFromStaleARC = localIsVerified && remoteIsUnverifiedARC && localRev >= remoteRev;
@@ -679,7 +749,6 @@
         return ra;
       });
 
-      // Keep any locally created rooms (including unassigned rooms) until remote confirms them
       (localAssignments || []).forEach(la => {
         if (!remoteMap.has(la.id)) {
           const isUnconfirmedNew = unconfirmedLocalAssignmentRevs.has(la.id) || pushInFlight || Boolean(pushDebounceTimer);
@@ -697,7 +766,6 @@
     function applyIncomingRemotePayload(incomingPayload) {
       if (!incomingPayload) return;
 
-      // Ignore our own echoes when no newer edits exist
       if (
         incomingPayload.clientSessionId === CLIENT_SESSION_ID &&
         incomingPayload.clientWriteId &&
@@ -730,7 +798,6 @@
         incomingNormalized.lastStaffEditAt || 0
       );
 
-      // If a newer Clear Day epoch arrived from remote, accept the clean board instead of resurrecting cleared rooms
       const assignmentMerge = incomingEpoch > prevEpoch
         ? { assignments: incomingNormalized.assignments, keptLocal: false }
         : mergeProtectedAssignments(prevAssignments, incomingNormalized.assignments);
@@ -892,6 +959,10 @@
       return user.role === 'Support';
     }
 
+    function isCleanerRole(user = getCurrentUser()) {
+      return user?.role === 'Cleaner';
+    }
+
     function getRoom(roomId) {
       return state.rooms.find(r => r.id === roomId);
     }
@@ -977,6 +1048,25 @@
         return;
       }
       state.activeTab = 'board';
+      expandedIds.clear();
+      render();
+    }
+
+    function handleOpenOrders() {
+      const user = getCurrentUser();
+      if (isCleanerRole(user)) {
+        showToast('Orders is not available for Cleaners');
+        return;
+      }
+      if (!Array.isArray(state.orderSheets) || !state.orderSheets.length) {
+        const sheet = createDefaultOrderSheet();
+        state.orderSheets = [sheet];
+        state.activeOrderSheetId = sheet.id;
+        saveState(true);
+      } else if (!state.orderSheets.some(s => s.id === state.activeOrderSheetId)) {
+        state.activeOrderSheetId = state.orderSheets[state.orderSheets.length - 1].id;
+      }
+      state.activeTab = 'orders';
       expandedIds.clear();
       render();
     }
@@ -1138,7 +1228,12 @@
     }
 
     function compareBoardRooms(a, b) {
-      if (isInspectorOrSuperuser(getCurrentUser())) {
+      const user = getCurrentUser();
+      if (isInspectorOrSuperuser(user)) {
+        const aInspect = isAwaitingInspection(a) ? 0 : 1;
+        const bInspect = isAwaitingInspection(b) ? 0 : 1;
+        if (aInspect !== bInspect) return aInspect - bInspect;
+
         const aAssigned = a.assignedTo ? 0 : 1;
         const bAssigned = b.assignedTo ? 0 : 1;
         if (aAssigned !== bAssigned) return aAssigned - bAssigned;
@@ -1184,6 +1279,9 @@
       if (routeToDashboard || isMaintenanceRole(chosen)) {
         state.activeTab = 'dashboard';
       } else {
+        if (state.activeTab === 'orders' && isCleanerRole(chosen)) {
+          state.activeTab = 'dashboard';
+        }
         if (state.activeTab === 'manage' && !isInspectorOrSuperuser(chosen)) {
           state.activeTab = 'board';
         }
@@ -1931,6 +2029,58 @@
       showToast('Note saved.');
     }
 
+    function openAddRoomTaskModal(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) return;
+      const room = getRoom(a.roomId);
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Room ${esc(room?.number || '')} — Add Task</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-2">
+          <label for="roomTaskModalInput" class="block text-xs font-semibold text-slate-700">
+            Task Description (saved only when you press Save)
+          </label>
+          <input id="roomTaskModalInput" type="text" placeholder="e.g., Replace burnt bulb in lamp..."
+            onkeydown="if(event.key==='Enter'){event.preventDefault();saveRoomTaskModal('${assignmentId}');}"
+            class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">
+            Cancel
+          </button>
+          <button type="button" onclick="saveRoomTaskModal('${assignmentId}')"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+            Save Task
+          </button>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('roomTaskModalInput')?.focus(), 40);
+    }
+
+    function saveRoomTaskModal(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a || isRoomCompletedState(a)) {
+        closeModal();
+        return;
+      }
+      const text = document.getElementById('roomTaskModalInput')?.value.trim();
+      if (!text) {
+        alert('Please enter a task description.');
+        return;
+      }
+      a.tasks = a.tasks || [];
+      a.tasks.push({ id: uid('t'), text, done: false });
+      markRoomEdited(a);
+      closeModal();
+      saveState(true);
+      render();
+      showToast('Room task added.');
+    }
+
     function reassignUser(assignmentId, newUserId) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
@@ -1957,20 +2107,6 @@
       const t = a?.tasks?.find(item => item.id === taskId);
       if (!t) return;
       t.done = !t.done;
-      markRoomEdited(a);
-      saveState(true);
-      render();
-    }
-
-    function addInlineRoomTask(assignmentId) {
-      const a = state.assignments.find(item => item.id === assignmentId);
-      if (!a || isRoomCompletedState(a)) return;
-      const input = document.getElementById(`inlineTask_${assignmentId}`);
-      const text = input?.value.trim();
-      if (!text) return;
-      a.tasks = a.tasks || [];
-      a.tasks.push({ id: uid('t'), text, done: false });
-      input.value = '';
       markRoomEdited(a);
       saveState(true);
       render();
@@ -2027,6 +2163,7 @@
             class="flex-1 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold">Reject Room</button>
         </div>
       `);
+      setTimeout(() => document.getElementById('rejectReasonInput')?.focus(), 40);
     }
 
     function confirmReject(assignmentId) {
@@ -2209,7 +2346,6 @@
       applyDirectStatus(assignmentId, 'LCO', { lcoTime: timeStr });
     }
 
-    let draftRoomTasks = [];
     function openAssignRoomModal() {
       draftRoomTasks = [];
       const sortedRooms = [...state.rooms].sort((a, b) =>
@@ -2273,6 +2409,7 @@
             <label class="block text-xs font-bold text-slate-700">Room Tasks (Optional)</label>
             <div class="flex gap-1.5">
               <input id="draftRoomTaskInput" type="text" placeholder="Add task for this room..."
+                onkeydown="if(event.key==='Enter'){event.preventDefault();addDraftRoomTask();}"
                 class="flex-1 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs" />
               <button type="button" onclick="addDraftRoomTask()"
                 class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold">
@@ -2385,6 +2522,7 @@
         tasks: draftRoomTasks.map(t => ({ ...t }))
       };
 
+      draftRoomTasks = [];
       state.assignments.push(newAssignment);
       state.lastRoomEditAt = newAssignment.lastEditedAt;
       unconfirmedLocalAssignmentRevs.set(newAssignment.id, newAssignment.rev);
@@ -2407,6 +2545,7 @@
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">Task Description</label>
             <input id="standaloneTaskTitle" type="text" placeholder="e.g., Restock 2nd Floor linen closet..."
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveNewStandaloneTask();}"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
           <div>
@@ -2424,6 +2563,7 @@
             class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Add Task</button>
         </div>
       `);
+      setTimeout(() => document.getElementById('standaloneTaskTitle')?.focus(), 40);
     }
 
     function saveNewStandaloneTask() {
@@ -2537,6 +2677,384 @@
       saveState(true);
       render();
       showToast('Room deleted.');
+    }
+
+    /* ==================== ORDERS SECTION ==================== */
+
+    function getActiveOrderSheet() {
+      if (!Array.isArray(state.orderSheets) || !state.orderSheets.length) {
+        const sheet = createDefaultOrderSheet();
+        state.orderSheets = [sheet];
+        state.activeOrderSheetId = sheet.id;
+      }
+      return state.orderSheets.find(s => s.id === state.activeOrderSheetId)
+        || state.orderSheets[state.orderSheets.length - 1];
+    }
+
+    function isLatestOrderSheet(sheet) {
+      if (!sheet || !Array.isArray(state.orderSheets) || !state.orderSheets.length) return true;
+      return state.orderSheets[state.orderSheets.length - 1]?.id === sheet.id;
+    }
+
+    function canAddItemsToSheet(sheet) {
+      if (!sheet) return false;
+      if (isMondayToday() && !isLatestOrderSheet(sheet)) return false;
+      return true;
+    }
+
+    function selectOrderSheet(sheetId) {
+      if (!state.orderSheets.some(s => s.id === sheetId)) return;
+      state.activeOrderSheetId = sheetId;
+      persistLocalOnly();
+      render();
+    }
+
+    function createNewOrderSheet() {
+      if (isCleanerRole()) return;
+      const prevSheet = getActiveOrderSheet();
+      const nextMondayLabel = getUpcomingMondayDateString();
+      const newSheet = createDefaultOrderSheet(nextMondayLabel);
+
+      // Carry over anything not marked Received (Wishlist keeps its status; Not Arrived retains its original ordered date)
+      const carriedItems = (prevSheet?.items || [])
+        .filter(item => item.status !== 'Received')
+        .map(item => ({
+          id: uid('ord'),
+          name: item.name,
+          qty: item.qty,
+          status: item.status,
+          orderedDate: item.orderedDate || '',
+          orderedTime: item.orderedTime || ''
+        }));
+
+      newSheet.items = carriedItems;
+      state.orderSheets.push(newSheet);
+      state.activeOrderSheetId = newSheet.id;
+      saveState(true);
+      render();
+      showToast(`Created order sheet for Monday, ${nextMondayLabel}.`);
+    }
+
+    function deleteOrderSheet(sheetId) {
+      if (isCleanerRole()) return;
+      const target = state.orderSheets.find(s => s.id === sheetId);
+      if (!target || isLatestOrderSheet(target)) return;
+      if (!confirm(`Delete past order sheet (Monday, ${target.mondayDate})? This frees storage space.`)) return;
+
+      state.orderSheets = state.orderSheets.filter(s => s.id !== sheetId);
+      if (!state.orderSheets.length) {
+        const fallback = createDefaultOrderSheet();
+        state.orderSheets = [fallback];
+        state.activeOrderSheetId = fallback.id;
+      } else if (state.activeOrderSheetId === sheetId) {
+        state.activeOrderSheetId = state.orderSheets[state.orderSheets.length - 1].id;
+      }
+      saveState(true);
+      render();
+      showToast('Past order sheet deleted.');
+    }
+
+    function openAddOrderItemModal() {
+      const sheet = getActiveOrderSheet();
+      if (!canAddItemsToSheet(sheet)) {
+        showToast('On Monday, items can only be added to the new order sheet.');
+        return;
+      }
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Order Item — Monday, ${esc(sheet.mondayDate)}</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label for="orderItemNameInput" class="block text-xs font-semibold text-slate-700 mb-1">
+              Item Name / Description <span class="text-red-600">*</span>
+            </label>
+            <input id="orderItemNameInput" type="text" placeholder="e.g., Bath towels, Keurig pods, Trash liners..."
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveOrderItemModal();}"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label for="orderItemQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">
+                Quantity Needed
+              </label>
+              <input id="orderItemQtyInput" type="number" min="1" value="1"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+            <div>
+              <label for="orderItemStatusSelect" class="block text-xs font-semibold text-slate-700 mb-1">
+                Initial Status
+              </label>
+              <select id="orderItemStatusSelect"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+                <option value="Needed" selected>Needed</option>
+                <option value="Wishlist">Wishlist</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveOrderItemModal()"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">Save Item</button>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('orderItemNameInput')?.focus(), 40);
+    }
+
+    function saveOrderItemModal() {
+      const sheet = getActiveOrderSheet();
+      if (!canAddItemsToSheet(sheet)) {
+        closeModal();
+        return;
+      }
+      const name = document.getElementById('orderItemNameInput')?.value.trim();
+      const qty = Math.max(1, parseInt(document.getElementById('orderItemQtyInput')?.value, 10) || 1);
+      const status = document.getElementById('orderItemStatusSelect')?.value === 'Wishlist' ? 'Wishlist' : 'Needed';
+
+      if (!name) {
+        alert('Please enter an item name or description.');
+        return;
+      }
+
+      sheet.items = sheet.items || [];
+      sheet.items.push({
+        id: uid('ord'),
+        name,
+        qty,
+        status,
+        orderedDate: '',
+        orderedTime: ''
+      });
+
+      closeModal();
+      saveState(true);
+      render();
+      showToast(`Added "${name}" (${qty}).`);
+    }
+
+    function updateOrderItemStatus(itemId, nextStatus) {
+      if (!ORDER_STATUSES.includes(nextStatus)) return;
+      const sheet = getActiveOrderSheet();
+      const item = sheet?.items?.find(i => i.id === itemId);
+      if (!item) return;
+
+      item.status = nextStatus;
+      if (nextStatus === 'Ordered') {
+        item.orderedDate = formatShortDate();
+        item.orderedTime = nowTime();
+      } else if (nextStatus === 'Not Arrived') {
+        if (!item.orderedDate) {
+          item.orderedDate = formatShortDate();
+        }
+      }
+
+      saveState(true);
+      render();
+    }
+
+    function markAllNeededAsOrdered() {
+      const sheet = getActiveOrderSheet();
+      if (!sheet || !Array.isArray(sheet.items)) return;
+
+      const dateStr = formatShortDate();
+      const timeStr = nowTime();
+      let updatedCount = 0;
+
+      sheet.items.forEach(item => {
+        if (item.status === 'Needed') {
+          item.status = 'Ordered';
+          item.orderedDate = dateStr;
+          item.orderedTime = timeStr;
+          updatedCount += 1;
+        }
+      });
+
+      if (!updatedCount) {
+        showToast('No items marked Needed to update.');
+        return;
+      }
+
+      saveState(true);
+      render();
+      showToast(`Marked ${updatedCount} Needed item${updatedCount === 1 ? '' : 's'} as Ordered.`);
+    }
+
+    function getOrderRibbonClass(status) {
+      if (status === 'Ordered') return 'bg-yellow-200 border-yellow-400';
+      if (status === 'Delayed' || status === 'Back-Order' || status === 'Not Arrived') return 'bg-red-200 border-red-400';
+      if (status === 'Received') return 'bg-green-200 border-green-400';
+      // Needed and Wishlist: no color change
+      return 'bg-white border-slate-200';
+    }
+
+    function printOrderSheetToPDF() {
+      const sheet = getActiveOrderSheet();
+      if (!sheet) return;
+      const items = sheet.items || [];
+
+      document.getElementById('printReport').innerHTML = `
+        <div class="flex items-baseline justify-between border-b-2 border-slate-900 pb-2 mb-3">
+          <div>
+            <h1 class="text-xl font-bold">Order Sheet — Monday, ${esc(sheet.mondayDate)}</h1>
+            <p class="text-xs text-slate-600">Printed ${esc(todayDateString())} · Choose "Save as PDF" in print dialog</p>
+          </div>
+          <div class="text-sm font-bold">MOD: ${esc(state.modName || '—')}</div>
+        </div>
+        <table class="w-full border-collapse text-xs">
+          <thead>
+            <tr class="bg-slate-50">
+              <th class="border px-2 py-1.5 text-left">Item / Description</th>
+              <th class="border px-2 py-1.5 text-center w-20">Qty</th>
+              <th class="border px-2 py-1.5 text-left w-32">Status</th>
+              <th class="border px-2 py-1.5 text-left">Ordered Date / Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${items.length ? items.map(item => {
+              const stamp = item.status === 'Not Arrived'
+                ? (item.orderedDate ? `Ordered: ${item.orderedDate}${item.orderedTime ? ` · ${item.orderedTime}` : ''}` : '—')
+                : ([item.orderedDate, item.orderedTime].filter(Boolean).join(' · ') || '—');
+              return `
+                <tr>
+                  <td class="border px-2 py-1.5 font-bold">${esc(item.name)}</td>
+                  <td class="border px-2 py-1.5 text-center font-semibold">${esc(item.qty)}</td>
+                  <td class="border px-2 py-1.5 font-bold">${esc(item.status)}</td>
+                  <td class="border px-2 py-1.5">${esc(stamp)}</td>
+                </tr>
+              `;
+            }).join('') : `
+              <tr>
+                <td colspan="4" class="border px-2 py-3 text-center text-slate-500">No items on this order sheet.</td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+      `;
+
+      window.print();
+    }
+
+    function renderOrdersView() {
+      if (isCleanerRole()) return renderDashboardView();
+      const sheet = getActiveOrderSheet();
+      const canAdd = canAddItemsToSheet(sheet);
+      const isPastSheet = !isLatestOrderSheet(sheet);
+      const items = sheet.items || [];
+      const neededCount = items.filter(i => i.status === 'Needed').length;
+
+      return `
+        <div class="space-y-4">
+          <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Supply Orders</div>
+                <h2 class="text-lg font-extrabold text-slate-900">Monday, ${esc(sheet.mondayDate)}</h2>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" onclick="printOrderSheetToPDF()"
+                  class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">
+                  Print / Save PDF
+                </button>
+                <button type="button" onclick="createNewOrderSheet()"
+                  class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+                  New Order Sheet
+                </button>
+                ${isPastSheet ? `
+                  <button type="button" onclick="deleteOrderSheet('${sheet.id}')"
+                    class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold">
+                    Delete Order Sheet
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+              <div class="flex items-center gap-2 text-xs">
+                <label for="orderSheetSwitcher" class="font-bold text-slate-600">Sheet:</label>
+                <select id="orderSheetSwitcher" onchange="selectOrderSheet(this.value)"
+                  class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold bg-white">
+                  ${state.orderSheets.map((s, idx) => `
+                    <option value="${s.id}" ${s.id === sheet.id ? 'selected' : ''}>
+                      Monday, ${esc(s.mondayDate)}${idx === state.orderSheets.length - 1 ? ' (Current)' : ' (Past)'}
+                    </option>
+                  `).join('')}
+                </select>
+              </div>
+
+              <button type="button" onclick="openAddOrderItemModal()"
+                ${canAdd ? '' : 'disabled'}
+                class="px-3.5 py-2 rounded-xl text-xs font-extrabold ${
+                  canAdd
+                    ? 'bg-sky-600 hover:bg-sky-500 text-white shadow-xs'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }">
+                + Order Item
+              </button>
+            </div>
+
+            ${!canAdd ? `
+              <div class="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                It is Monday — adding items to a previous sheet is disabled. Use <strong>New Order Sheet</strong> to add items for the next Monday cycle.
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="space-y-2">
+            ${items.length ? items.map(item => {
+              const ribbonClass = getOrderRibbonClass(item.status);
+              const showOrderedStamp = item.status === 'Ordered' && (item.orderedDate || item.orderedTime);
+              const showNotArrivedStamp = item.status === 'Not Arrived' && item.orderedDate;
+              return `
+                <div class="border rounded-xl px-3 py-2.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${ribbonClass}">
+                  <div class="min-w-0 space-y-0.5">
+                    <div class="flex items-center flex-wrap gap-2">
+                      <span class="font-extrabold text-sm text-slate-900">${esc(item.name)}</span>
+                      <span class="px-2 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[11px] font-bold">
+                        Qty: ${esc(item.qty)}
+                      </span>
+                    </div>
+                    ${showOrderedStamp ? `
+                      <div class="text-[11px] font-bold text-slate-800">
+                        Ordered: ${esc([item.orderedDate, item.orderedTime].filter(Boolean).join(' · '))}
+                      </div>
+                    ` : ''}
+                    ${showNotArrivedStamp ? `
+                      <div class="text-[11px] font-bold text-red-950">
+                        Marked Ordered: ${esc(item.orderedDate)}
+                      </div>
+                    ` : ''}
+                  </div>
+
+                  <div class="flex items-center gap-2 shrink-0">
+                    <select aria-label="Status for ${esc(item.name)}"
+                      onchange="updateOrderItemStatus('${item.id}', this.value)"
+                      class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white text-slate-900">
+                      ${ORDER_STATUSES.map(st => `
+                        <option value="${st}" ${item.status === st ? 'selected' : ''}>${esc(st)}</option>
+                      `).join('')}
+                    </select>
+                  </div>
+                </div>
+              `;
+            }).join('') : `
+              <div class="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-400">
+                No items on this order sheet yet. Tap <strong>+ Order Item</strong> to add one.
+              </div>
+            `}
+          </div>
+
+          <div class="pt-1">
+            <button type="button" onclick="markAllNeededAsOrdered()"
+              class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm shadow-xs">
+              Mark all as Ordered${neededCount ? ` (${neededCount} Needed)` : ''}
+            </button>
+          </div>
+        </div>
+      `;
     }
 
     function formatEODStatus(a) {
@@ -2655,7 +3173,7 @@
       window.print();
     }
 
-    function renderRoomRow(a, inCompletedView = false) {
+    function renderRoomRow(a, inCompletedView = false, flashUnassigned = false) {
       const user = getCurrentUser();
       const room = getRoom(a.roomId);
       const assignee = getUser(a.assignedTo);
@@ -2698,6 +3216,15 @@
         rowBg = 'bg-red-50 border-red-300';
       }
 
+      const shouldFlashUnassigned = Boolean(
+        flashUnassigned &&
+        !inCompletedView &&
+        !isRolled &&
+        !a.assignedTo &&
+        !showRejectedFlash &&
+        !inspectFlashClass
+      );
+
       const statusText = a.status
         ? (a.status === 'LCO' && a.lcoTime ? `LCO ${a.lcoTime}` : a.status)
         : 'Open';
@@ -2714,7 +3241,7 @@
       const showRushBadge = Boolean(rush && !awaitingInspect && !isInspectorOrSuperuser(user));
 
       return `
-        <div class="border rounded-xl overflow-hidden shadow-xs transition ${rowBg}">
+        <div class="border rounded-xl overflow-hidden shadow-xs transition ${rowBg} ${shouldFlashUnassigned ? 'flash-unassigned' : ''}">
           <button type="button" onclick="toggleExpand('${a.id}')"
             class="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left">
             <div class="space-y-1 min-w-0">
@@ -2748,7 +3275,9 @@
                   <span class="text-slate-400">|</span>
                   <span class="text-slate-600">${esc(room.location)}</span>
                 ` : ''}
-                <span class="text-slate-400">|</span>
+              </div>
+
+              <div class="flex items-center flex-wrap gap-1.5 text-xs">
                 <span class="px-2 py-0.5 rounded text-[11px] font-bold ${statusBadgeClass}">
                   ${esc(statusText)}
                 </span>
@@ -2909,7 +3438,15 @@
 
           <!-- Per-Room Tasks -->
           <div class="border-t pt-2 space-y-1.5">
-            <div class="text-[11px] font-bold text-slate-500 uppercase">Room Tasks</div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-bold text-slate-500 uppercase">Room Tasks</span>
+              ${canInspect && !completedInInspectorView ? `
+                <button type="button" onclick="openAddRoomTaskModal('${a.id}')"
+                  class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">
+                  + Task
+                </button>
+              ` : ''}
+            </div>
             ${a.tasks && a.tasks.length ? a.tasks.map(t => `
               <label class="flex items-center gap-2 py-0.5 ${readOnlySupportStayover ? 'cursor-default' : 'cursor-pointer'}">
                 <input type="checkbox" ${t.done ? 'checked' : ''} ${readOnlySupportStayover ? 'disabled' : `onchange="toggleRoomTask('${a.id}', '${t.id}')"`}
@@ -2917,17 +3454,6 @@
                 <span class="${t.done ? 'line-through text-slate-400' : 'text-slate-800 font-medium'}">${esc(t.text)}</span>
               </label>
             `).join('') : `<div class="text-slate-400 italic">No tasks assigned to this room.</div>`}
-
-            ${canInspect && !completedInInspectorView ? `
-              <div class="flex gap-1.5 pt-1">
-                <input id="inlineTask_${a.id}" type="text" placeholder="Add room task..."
-                  class="flex-1 border border-slate-300 rounded-lg px-2 py-1 text-xs" />
-                <button type="button" onclick="addInlineRoomTask('${a.id}')"
-                  class="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold">
-                  + Task
-                </button>
-              </div>
-            ` : ''}
           </div>
 
           <!-- Notes & Assign To Anyone -->
@@ -3080,6 +3606,7 @@
     function renderDashboardView() {
       const user = getCurrentUser();
       const maintRole = isMaintenanceRole(user);
+      const cleanerBlockedFromOrders = isCleanerRole(user);
 
       return `
         <div class="space-y-4">
@@ -3142,14 +3669,26 @@
               </p>
             </button>
 
-            <!-- Orders (Coming soon) -->
-            <button type="button" onclick="handleComingSoonCard()"
-              class="text-left bg-white/80 border border-slate-200 rounded-2xl p-4 shadow-xs transition space-y-1.5 opacity-85 sm:col-span-2">
+            <!-- Orders -->
+            <button type="button" onclick="handleOpenOrders()"
+              ${cleanerBlockedFromOrders ? 'disabled' : ''}
+              class="text-left rounded-2xl p-4 shadow-xs transition space-y-1.5 sm:col-span-2 border ${
+                cleanerBlockedFromOrders
+                  ? 'bg-slate-100 border-slate-200 text-slate-400 opacity-60 cursor-not-allowed'
+                  : 'bg-white hover:bg-amber-50/60 border-slate-200 hover:border-amber-300'
+              }">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-sm font-extrabold text-slate-700">Orders <span class="font-semibold text-slate-400">(Coming soon)</span></span>
+                <span class="text-sm font-extrabold ${cleanerBlockedFromOrders ? 'text-slate-400' : 'text-slate-900'}">Orders</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  cleanerBlockedFromOrders ? 'bg-slate-200 text-slate-500' : 'bg-amber-100 text-amber-900'
+                }">
+                  ${cleanerBlockedFromOrders ? 'Restricted' : 'Weekly Sheet'}
+                </span>
               </div>
-              <p class="text-xs text-slate-500">
-                Weekly supply order sheets, item tracking, and restock requests.
+              <p class="text-xs ${cleanerBlockedFromOrders ? 'text-slate-400' : 'text-slate-600'}">
+                ${cleanerBlockedFromOrders
+                  ? 'Not available for Cleaner role.'
+                  : 'Manage weekly supply order sheets, item statuses, carryover, and PDF printouts.'}
               </p>
             </button>
           </div>
@@ -3162,12 +3701,12 @@
       if (isMaintenanceRole(user)) return renderDashboardView();
       const myRooms = state.assignments
         .filter(a => a.assignedTo === user.id && !isCompletedForUserQueue(a, user))
-        .sort(compareBoardRooms);
+        .sort(compareRoomNumOnly);
       const myStandalone = state.standaloneTasks
         .filter(t => t.assignedTo === user.id && !t.done);
 
       return `
-        ${renderSectionBlock('My Rooms', myRooms.map(a => renderRoomRow(a)).join(''), myRooms.length)}
+        ${renderSectionBlock('My Rooms', myRooms.map(a => renderRoomRow(a, false, false)).join(''), myRooms.length)}
         ${renderSectionBlock('My Tasks', myStandalone.map(t => renderTaskRow(t)).join(''), myStandalone.length)}
       `;
     }
@@ -3222,8 +3761,8 @@
 
       return `
         ${filterBar}
-        ${renderSectionBlock('Turnovers', turnovers.map(a => renderRoomRow(a)).join(''), turnovers.length)}
-        ${renderSectionBlock('Stayovers', stayovers.map(a => renderRoomRow(a)).join(''), stayovers.length)}
+        ${renderSectionBlock('Turnovers', turnovers.map(a => renderRoomRow(a, false, true)).join(''), turnovers.length)}
+        ${renderSectionBlock('Stayovers', stayovers.map(a => renderRoomRow(a, false, true)).join(''), stayovers.length)}
         ${renderSectionBlock('Tasks', tasks.map(t => renderTaskRow(t)).join(''), tasks.length)}
       `;
     }
@@ -3263,9 +3802,9 @@
       });
 
       return `
-        ${renderSectionBlock('Turnovers', completedTurnovers.map(a => renderRoomRow(a, true)).join(''), completedTurnovers.length)}
-        ${renderSectionBlock('Stayovers', completedStayovers.map(a => renderRoomRow(a, true)).join(''), completedStayovers.length)}
-        ${!isCleaner ? renderSectionBlock('Rolled', rolledRooms.map(a => renderRoomRow(a, true)).join(''), rolledRooms.length) : ''}
+        ${renderSectionBlock('Turnovers', completedTurnovers.map(a => renderRoomRow(a, true, false)).join(''), completedTurnovers.length)}
+        ${renderSectionBlock('Stayovers', completedStayovers.map(a => renderRoomRow(a, true, false)).join(''), completedStayovers.length)}
+        ${!isCleaner ? renderSectionBlock('Rolled', rolledRooms.map(a => renderRoomRow(a, true, false)).join(''), rolledRooms.length) : ''}
         ${renderSectionBlock('Completed Tasks', completedTasks.map(t => renderTaskRow(t)).join(''), completedTasks.length)}
       `;
     }
@@ -3446,13 +3985,13 @@
 
       const tabs = [
         { id: 'dashboard', label: 'Hub' },
-        ...(showMyTasks ? [{ id: 'my_tasks', label: 'My Tasks' }] : []),
         { id: 'board', label: 'Board' },
+        ...(showMyTasks ? [{ id: 'my_tasks', label: 'My Tasks' }] : []),
         ...(showCompleted ? [{ id: 'completed', label: 'Completed' }] : []),
         ...(canManage ? [{ id: 'manage', label: 'Manage' }] : [])
       ];
 
-      if (!tabs.some(t => t.id === state.activeTab)) {
+      if (state.activeTab !== 'orders' && !tabs.some(t => t.id === state.activeTab)) {
         state.activeTab = 'dashboard';
       }
 
@@ -3478,6 +4017,8 @@
       const main = document.getElementById('appMain');
       if (state.activeTab === 'dashboard' || isMaintenanceRole()) {
         main.innerHTML = renderDashboardView();
+      } else if (state.activeTab === 'orders' && !isCleanerRole()) {
+        main.innerHTML = renderOrdersView();
       } else if (state.activeTab === 'my_tasks') {
         main.innerHTML = renderMyTasksView();
       } else if (state.activeTab === 'completed') {
