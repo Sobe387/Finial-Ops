@@ -242,6 +242,7 @@
     const SESSION_UNLOCK_KEY = 'finial_ops_session_unlocked_v1';
     const STAFF_GUARD_MS = 15000;
     const ROOM_GUARD_MS = 15000;
+    const ORDERS_GUARD_MS = 15000;
     const PUSH_DEBOUNCE_MS = 500;
     const CLIENT_SESSION_ID = `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -260,7 +261,7 @@
 
     function getUpcomingMondayDateString(fromDate = new Date()) {
       const d = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
-      const day = d.getDay(); // 0 = Sun, 1 = Mon, ...
+      const day = d.getDay();
       const daysUntilNextMonday = day === 0 ? 1 : (8 - day);
       d.setDate(d.getDate() + daysUntilNextMonday);
       return formatShortDate(d);
@@ -284,10 +285,12 @@
       return {
         currentUserId: 'u_inspector',
         activeTab: 'dashboard',
+        myDayOpened: false,
         modName: 'Bri Holloway',
         boardEpoch: 1,
         lastStaffEditAt: 0,
         lastRoomEditAt: 0,
+        lastOrdersEditAt: 0,
         users: [
           { id: 'u_superuser', name: 'Superuser', role: 'Superuser', active: true, pin: '' },
           { id: 'u_inspector', name: 'Baron', role: 'Inspector', active: true, pin: '' },
@@ -438,6 +441,8 @@
       merged.boardEpoch = Number(parsed?.boardEpoch) || 1;
       merged.lastStaffEditAt = Number(parsed?.lastStaffEditAt) || 0;
       merged.lastRoomEditAt = Number(parsed?.lastRoomEditAt) || 0;
+      merged.lastOrdersEditAt = Number(parsed?.lastOrdersEditAt) || 0;
+      merged.myDayOpened = Boolean(parsed?.myDayOpened);
       merged.users = (Array.isArray(parsed?.users) && parsed.users.length ? parsed.users : fallback.users).map(u => ({
         ...u,
         role: STAFF_ROLES.includes(u.role) ? u.role : 'Cleaner',
@@ -507,6 +512,11 @@
 
     function markStaffEdited() {
       state.lastStaffEditAt = Date.now();
+    }
+
+    function markOrdersEdited() {
+      state.lastOrdersEditAt = Date.now();
+      lastPushedSignature = '';
     }
 
     function markRoomEdited(assignment = null) {
@@ -584,6 +594,7 @@
         modName: state.modName,
         lastStaffEditAt: state.lastStaffEditAt,
         lastRoomEditAt: state.lastRoomEditAt,
+        lastOrdersEditAt: state.lastOrdersEditAt,
         users: state.users,
         rooms: state.rooms,
         assignments: state.assignments,
@@ -781,15 +792,20 @@
 
       const prevUsers = state.users;
       const prevAssignments = state.assignments;
+      const prevOrderSheets = state.orderSheets;
+      const prevActiveOrderSheetId = state.activeOrderSheetId;
       const prevStaffEditAt = state.lastStaffEditAt || 0;
       const prevRoomEditAt = state.lastRoomEditAt || 0;
+      const prevOrdersEditAt = state.lastOrdersEditAt || 0;
       const prevEpoch = Number(state.boardEpoch) || 1;
+      const prevMyDayOpened = Boolean(state.myDayOpened);
       const deviceUserId = getDeviceUserId() || state.currentUserId;
       const activeTab = state.activeTab;
 
       applyingRemoteState = true;
       const incomingNormalized = normalizeState(incomingPayload);
       const incomingEpoch = Number(incomingNormalized.boardEpoch) || 1;
+      const incomingOrdersEditAt = Number(incomingNormalized.lastOrdersEditAt) || 0;
 
       const userMerge = mergeProtectedUsers(
         prevUsers,
@@ -802,18 +818,31 @@
         ? { assignments: incomingNormalized.assignments, keptLocal: false }
         : mergeProtectedAssignments(prevAssignments, incomingNormalized.assignments);
 
+      const keepLocalOrders =
+        ((Date.now() - prevOrdersEditAt) < ORDERS_GUARD_MS && prevOrdersEditAt >= incomingOrdersEditAt) ||
+        (prevOrdersEditAt > incomingOrdersEditAt);
+
       if (incomingEpoch > prevEpoch) {
         unconfirmedLocalAssignmentRevs.clear();
         noteModalDrafts.clear();
       }
 
+      const resolvedOrderSheets = keepLocalOrders ? prevOrderSheets : incomingNormalized.orderSheets;
+      const resolvedActiveSheetId = resolvedOrderSheets.some(s => s.id === prevActiveOrderSheetId)
+        ? prevActiveOrderSheetId
+        : (resolvedOrderSheets[resolvedOrderSheets.length - 1]?.id || incomingNormalized.activeOrderSheetId);
+
       state = {
         ...incomingNormalized,
         boardEpoch: Math.max(prevEpoch, incomingEpoch),
+        myDayOpened: prevMyDayOpened,
         users: userMerge.users,
         assignments: assignmentMerge.assignments,
+        orderSheets: resolvedOrderSheets,
+        activeOrderSheetId: resolvedActiveSheetId,
         lastStaffEditAt: Math.max(prevStaffEditAt, incomingNormalized.lastStaffEditAt || 0),
-        lastRoomEditAt: Math.max(prevRoomEditAt, incomingNormalized.lastRoomEditAt || 0)
+        lastRoomEditAt: Math.max(prevRoomEditAt, incomingNormalized.lastRoomEditAt || 0),
+        lastOrdersEditAt: Math.max(prevOrdersEditAt, incomingOrdersEditAt)
       };
 
       if (deviceUserId && state.users.some(u => u.id === deviceUserId && u.active !== false)) {
@@ -826,7 +855,7 @@
       syncStatus = 'live';
       updateSyncIndicator();
 
-      if (userMerge.keptLocal || assignmentMerge.keptLocal || unconfirmedLocalAssignmentRevs.size > 0) {
+      if (userMerge.keptLocal || assignmentMerge.keptLocal || keepLocalOrders || unconfirmedLocalAssignmentRevs.size > 0) {
         lastPushedSignature = '';
         schedulePushToSupabase(200);
       } else {
@@ -868,7 +897,8 @@
           applyIncomingRemotePayload(data.payload);
         } else if (
           ((Date.now() - (state.lastStaffEditAt || 0)) >= STAFF_GUARD_MS) &&
-          ((Date.now() - (state.lastRoomEditAt || 0)) >= ROOM_GUARD_MS)
+          ((Date.now() - (state.lastRoomEditAt || 0)) >= ROOM_GUARD_MS) &&
+          ((Date.now() - (state.lastOrdersEditAt || 0)) >= ORDERS_GUARD_MS)
         ) {
           await pushStateToSupabase();
         }
@@ -1020,6 +1050,7 @@
         sessionStorage.setItem(SESSION_UNLOCK_KEY, matchedUser.id);
       } catch {}
       state.activeTab = 'dashboard';
+      state.myDayOpened = false;
       completeUserSwitch(matchedUser, true);
     }
 
@@ -1031,14 +1062,9 @@
       try {
         sessionStorage.setItem(SESSION_UNLOCK_KEY, superuser.id);
       } catch {}
+      state.myDayOpened = true;
       state.activeTab = 'manage';
       completeUserSwitch(superuser, false);
-    }
-
-    function openTeamDashboard() {
-      state.activeTab = 'dashboard';
-      expandedIds.clear();
-      render();
     }
 
     function handleDashboardMyDay() {
@@ -1047,8 +1073,10 @@
         showToast('Maintenance view is still in development');
         return;
       }
+      state.myDayOpened = true;
       state.activeTab = 'board';
       expandedIds.clear();
+      persistLocalOnly();
       render();
     }
 
@@ -1062,6 +1090,7 @@
         const sheet = createDefaultOrderSheet();
         state.orderSheets = [sheet];
         state.activeOrderSheetId = sheet.id;
+        markOrdersEdited();
         saveState(true);
       } else if (!state.orderSheets.some(s => s.id === state.activeOrderSheetId)) {
         state.activeOrderSheetId = state.orderSheets[state.orderSheets.length - 1].id;
@@ -1278,6 +1307,7 @@
 
       if (routeToDashboard || isMaintenanceRole(chosen)) {
         state.activeTab = 'dashboard';
+        state.myDayOpened = false;
       } else {
         if (state.activeTab === 'orders' && isCleanerRole(chosen)) {
           state.activeTab = 'dashboard';
@@ -1366,6 +1396,17 @@
 
     function setTab(tab) {
       if (isMaintenanceRole() && tab !== 'dashboard') {
+        state.activeTab = 'dashboard';
+        render();
+        return;
+      }
+      if (tab === 'dashboard') {
+        state.activeTab = 'dashboard';
+        expandedIds.clear();
+        render();
+        return;
+      }
+      if (!state.myDayOpened) {
         state.activeTab = 'dashboard';
         render();
         return;
@@ -1587,6 +1628,24 @@
       showToast(`${target.name} removed.`);
     }
 
+    function deleteAssignment(assignmentId) {
+      if (!isInspectorOrSuperuser()) return;
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!a) return;
+      const room = getRoom(a.roomId);
+      if (!confirm(`Delete Room ${room?.number || ''} (${a.sectionType}) from today's board?`)) return;
+
+      state.assignments = state.assignments.filter(item => item.id !== assignmentId);
+      state.lastRoomEditAt = Date.now();
+      unconfirmedLocalAssignmentRevs.delete(assignmentId);
+      noteModalDrafts.delete(assignmentId);
+      expandedIds.delete(assignmentId);
+      lastPushedSignature = '';
+      saveState(true);
+      render();
+      showToast(`Room ${room?.number || ''} assignment deleted.`);
+    }
+
     function handleStatusClick(assignmentId, clickedStatus) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
@@ -1639,7 +1698,7 @@
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a || !isInspectorOrSuperuser()) return;
       if (!isCleanerMarkedDone(a)) {
-        showToast('Cleaner must mark the room completed first.');
+        showToast('Room must be marked cleaned (V/C) first.');
         return;
       }
       if (hasOpenRoomTasks(a)) {
@@ -1671,7 +1730,7 @@
       a.rejected = false;
       a.rejectedReason = '';
       if (!a.cleanedBy) {
-        a.cleanedBy = getUser(a.assignedTo)?.name || '';
+        a.cleanedBy = getUser(a.assignedTo)?.name || user.name;
       }
 
       markRoomEdited(a);
@@ -1724,7 +1783,7 @@
         a.lcoTime = '';
         a.dndVerifiedAt = null;
         a.nsVerifiedAt = null;
-        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support')
+        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support' || a.assignedTo === user.id)
           ? user.name
           : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
         a.vcAt = nowTime();
@@ -1734,12 +1793,12 @@
         a.rejectedReason = '';
         if (user.role === 'Cleaner' || user.role === 'Support') {
           expandedIds.delete(assignmentId);
-          showToast(`Room ${room?.number || ''} marked V/C & sent to Inspector.`);
         }
+        showToast(`Room ${room?.number || ''} marked V/C & ready for inspection.`);
       }
 
       if (nextStatus === 'ARC') {
-        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support')
+        a.cleanedBy = (user.role === 'Cleaner' || user.role === 'Support' || a.assignedTo === user.id)
           ? user.name
           : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
         a.vcAt = nowTime();
@@ -1749,12 +1808,14 @@
         a.rejectedReason = '';
         if (user.role === 'Cleaner' || user.role === 'Support') {
           expandedIds.delete(assignmentId);
-          showToast(`Room ${room?.number || ''} marked ARC & sent to Inspector.`);
         }
+        showToast(`Room ${room?.number || ''} marked ARC & ready for inspection.`);
       }
 
       if (nextStatus === 'O/C') {
-        a.cleanedBy = user.role === 'Cleaner' ? user.name : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
+        a.cleanedBy = (user.role === 'Cleaner' || a.assignedTo === user.id)
+          ? user.name
+          : (a.cleanedBy || getUser(a.assignedTo)?.name || user.name);
         a.vcAt = nowTime();
         a.rejected = false;
         a.rejectedReason = '';
@@ -2140,7 +2201,7 @@
     function openRejectModal(assignmentId) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a || !isCleanerMarkedDone(a)) {
-        showToast('Cleaner must mark the room completed before rejecting.');
+        showToast('Room must be marked cleaned before rejecting.');
         return;
       }
       const room = getRoom(a.roomId);
@@ -2152,7 +2213,7 @@
           <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
         </div>
         <p class="text-xs text-slate-600">
-          Enter a rejection reason. This room will return to the cleaner flashing red with the reason displayed on the line and card.
+          Enter a rejection reason. This room will flash red with the reason displayed on the line and card.
         </p>
         <input id="rejectReasonInput" type="text" placeholder="Reason (e.g., Hair in shower, missed trash)..."
           class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" />
@@ -2189,7 +2250,7 @@
       closeModal();
       saveState(true);
       render();
-      showToast(`Room ${room?.number || ''} rejected & returned to cleaner.`);
+      showToast(`Room ${room?.number || ''} rejected.`);
     }
 
     function openCertifyTasksModal(assignmentId, targetAction) {
@@ -2687,8 +2748,11 @@
         state.orderSheets = [sheet];
         state.activeOrderSheetId = sheet.id;
       }
-      return state.orderSheets.find(s => s.id === state.activeOrderSheetId)
+      const found = state.orderSheets.find(s => s.id === state.activeOrderSheetId)
         || state.orderSheets[state.orderSheets.length - 1];
+      if (!Array.isArray(found.items)) found.items = [];
+      state.activeOrderSheetId = found.id;
+      return found;
     }
 
     function isLatestOrderSheet(sheet) {
@@ -2715,7 +2779,6 @@
       const nextMondayLabel = getUpcomingMondayDateString();
       const newSheet = createDefaultOrderSheet(nextMondayLabel);
 
-      // Carry over anything not marked Received (Wishlist keeps its status; Not Arrived retains its original ordered date)
       const carriedItems = (prevSheet?.items || [])
         .filter(item => item.status !== 'Received')
         .map(item => ({
@@ -2730,6 +2793,7 @@
       newSheet.items = carriedItems;
       state.orderSheets.push(newSheet);
       state.activeOrderSheetId = newSheet.id;
+      markOrdersEdited();
       saveState(true);
       render();
       showToast(`Created order sheet for Monday, ${nextMondayLabel}.`);
@@ -2749,6 +2813,7 @@
       } else if (state.activeOrderSheetId === sheetId) {
         state.activeOrderSheetId = state.orderSheets[state.orderSheets.length - 1].id;
       }
+      markOrdersEdited();
       saveState(true);
       render();
       showToast('Past order sheet deleted.');
@@ -2820,7 +2885,6 @@
         return;
       }
 
-      sheet.items = sheet.items || [];
       sheet.items.push({
         id: uid('ord'),
         name,
@@ -2830,10 +2894,126 @@
         orderedTime: ''
       });
 
+      markOrdersEdited();
       closeModal();
       saveState(true);
       render();
       showToast(`Added "${name}" (${qty}).`);
+    }
+
+    function openEditOrderItemModal(itemId) {
+      const sheet = getActiveOrderSheet();
+      const item = sheet?.items?.find(i => i.id === itemId);
+      if (!item) return;
+
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Edit Order Item</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label for="editOrderItemNameInput" class="block text-xs font-semibold text-slate-700 mb-1">
+              Item Name / Description <span class="text-red-600">*</span>
+            </label>
+            <input id="editOrderItemNameInput" type="text" value="${esc(item.name)}"
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveEditOrderItemModal('${item.id}');}"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label for="editOrderItemQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">
+                Quantity Needed
+              </label>
+              <input id="editOrderItemQtyInput" type="number" min="1" value="${esc(item.qty)}"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+            <div>
+              <label for="editOrderItemStatusSelect" class="block text-xs font-semibold text-slate-700 mb-1">
+                Status
+              </label>
+              <select id="editOrderItemStatusSelect"
+                class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+                ${ORDER_STATUSES.map(st => `
+                  <option value="${st}" ${item.status === st ? 'selected' : ''}>${esc(st)}</option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+          ${item.orderedDate ? `
+            <div class="text-[11px] text-slate-500">
+              Recorded Ordered Date: <strong>${esc(item.orderedDate)}${item.orderedTime ? ` · ${esc(item.orderedTime)}` : ''}</strong>
+            </div>
+          ` : ''}
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="deleteOrderItem('${item.id}', true)"
+            class="py-2.5 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold">
+            Delete
+          </button>
+          <button type="button" onclick="closeModal()"
+            class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">
+            Cancel
+          </button>
+          <button type="button" onclick="saveEditOrderItemModal('${item.id}')"
+            class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+            Save
+          </button>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('editOrderItemNameInput')?.focus(), 40);
+    }
+
+    function saveEditOrderItemModal(itemId) {
+      const sheet = getActiveOrderSheet();
+      const item = sheet?.items?.find(i => i.id === itemId);
+      if (!item) {
+        closeModal();
+        return;
+      }
+
+      const name = document.getElementById('editOrderItemNameInput')?.value.trim();
+      const qty = Math.max(1, parseInt(document.getElementById('editOrderItemQtyInput')?.value, 10) || 1);
+      const nextStatus = document.getElementById('editOrderItemStatusSelect')?.value;
+
+      if (!name) {
+        alert('Please enter an item name or description.');
+        return;
+      }
+
+      const validStatus = ORDER_STATUSES.includes(nextStatus) ? nextStatus : item.status;
+      const statusChanged = validStatus !== item.status;
+
+      item.name = name;
+      item.qty = qty;
+      item.status = validStatus;
+
+      if (statusChanged && validStatus === 'Ordered') {
+        item.orderedDate = formatShortDate();
+        item.orderedTime = nowTime();
+      } else if (validStatus === 'Not Arrived' && !item.orderedDate) {
+        item.orderedDate = formatShortDate();
+      }
+
+      markOrdersEdited();
+      closeModal();
+      saveState(true);
+      render();
+      showToast('Order item saved.');
+    }
+
+    function deleteOrderItem(itemId, fromModal = false) {
+      const sheet = getActiveOrderSheet();
+      const item = sheet?.items?.find(i => i.id === itemId);
+      if (!item) return;
+      if (!confirm(`Delete "${item.name}" from this order sheet?`)) return;
+
+      sheet.items = sheet.items.filter(i => i.id !== itemId);
+      if (fromModal) closeModal();
+      markOrdersEdited();
+      saveState(true);
+      render();
+      showToast(`Deleted "${item.name}".`);
     }
 
     function updateOrderItemStatus(itemId, nextStatus) {
@@ -2852,6 +3032,7 @@
         }
       }
 
+      markOrdersEdited();
       saveState(true);
       render();
     }
@@ -2878,6 +3059,7 @@
         return;
       }
 
+      markOrdersEdited();
       saveState(true);
       render();
       showToast(`Marked ${updatedCount} Needed item${updatedCount === 1 ? '' : 's'} as Ordered.`);
@@ -2887,7 +3069,6 @@
       if (status === 'Ordered') return 'bg-yellow-200 border-yellow-400';
       if (status === 'Delayed' || status === 'Back-Order' || status === 'Not Arrived') return 'bg-red-200 border-red-400';
       if (status === 'Received') return 'bg-green-200 border-green-400';
-      // Needed and Wishlist: no color change
       return 'bg-white border-slate-200';
     }
 
@@ -3009,8 +3190,9 @@
               const showOrderedStamp = item.status === 'Ordered' && (item.orderedDate || item.orderedTime);
               const showNotArrivedStamp = item.status === 'Not Arrived' && item.orderedDate;
               return `
-                <div class="border rounded-xl px-3 py-2.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition ${ribbonClass}">
-                  <div class="min-w-0 space-y-0.5">
+                <div onclick="openEditOrderItemModal('${item.id}')"
+                  class="border rounded-xl px-3 py-2.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition cursor-pointer ${ribbonClass}">
+                  <div class="min-w-0 space-y-0.5 flex-1">
                     <div class="flex items-center flex-wrap gap-2">
                       <span class="font-extrabold text-sm text-slate-900">${esc(item.name)}</span>
                       <span class="px-2 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[11px] font-bold">
@@ -3029,7 +3211,7 @@
                     ` : ''}
                   </div>
 
-                  <div class="flex items-center gap-2 shrink-0">
+                  <div class="flex items-center gap-1.5 shrink-0" onclick="event.stopPropagation()">
                     <select aria-label="Status for ${esc(item.name)}"
                       onchange="updateOrderItemStatus('${item.id}', this.value)"
                       class="border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white text-slate-900">
@@ -3037,6 +3219,11 @@
                         <option value="${st}" ${item.status === st ? 'selected' : ''}>${esc(st)}</option>
                       `).join('')}
                     </select>
+                    <button type="button" onclick="deleteOrderItem('${item.id}')"
+                      title="Delete Item"
+                      class="px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-red-50 border border-red-300 text-red-700 text-xs font-bold">
+                      Delete
+                    </button>
                   </div>
                 </div>
               `;
@@ -3186,7 +3373,11 @@
       const inspectFlashClass = awaitingInspect
         ? (a.status === 'ARC' ? 'flash-light-blue' : 'flash-light-green')
         : '';
-      const showRejectedFlash = Boolean(a.rejected && a.rejectedReason && user.role === 'Cleaner');
+      const showRejectedFlash = Boolean(
+        a.rejected &&
+        a.rejectedReason &&
+        (user.role === 'Cleaner' || isInspectorOrSuperuser(user))
+      );
       const isRolled = a.status === 'Rolled';
       const isDND = a.status === 'DND';
       const isNS = a.status === 'N/S';
@@ -3330,6 +3521,8 @@
       const completedInInspectorView = canInspect && isRoomCompletedState(a);
       const hasExistingNote = Boolean(a.note && a.note.trim() !== '');
       const assignableUsers = getAssignableUsers(a.assignedTo);
+      const inMyTasksView = state.activeTab === 'my_tasks';
+      const needsCleanStepFirst = canInspect && isTurnover && !cleanerDone && (inMyTasksView || a.assignedTo === user.id);
 
       const statusList = supportMode
         ? SUPPORT_STATUSES
@@ -3504,7 +3697,12 @@
                 </button>
               ` : (
                 isTurnover ? (
-                  canInspect ? (
+                  needsCleanStepFirst ? `
+                    <button type="button" onclick="handleStatusClick('${a.id}', 'V/C')"
+                      class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow-xs">
+                      Mark Completed
+                    </button>
+                  ` : canInspect ? (
                     isARC ? `
                       <button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')"
                         class="w-full py-3 rounded-xl bg-sky-700 hover:bg-sky-600 text-white font-extrabold text-sm shadow-xs">
@@ -3557,6 +3755,13 @@
                   `
                 )
               )}
+
+              ${canInspect ? `
+                <button type="button" onclick="deleteAssignment('${a.id}')"
+                  class="w-full py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold text-xs">
+                  Delete Room Assignment
+                </button>
+              ` : ''}
             </div>
           ` : ''}
         </div>
@@ -3979,13 +4184,14 @@
       }
 
       navWrapper.classList.remove('hidden');
-      const showMyTasks = hasMyTasksItems(user);
-      const showCompleted = !isSupport(user);
-      const canManage = isInspectorOrSuperuser(user);
+      const showWorkspaceTabs = Boolean(state.myDayOpened);
+      const showMyTasks = showWorkspaceTabs && hasMyTasksItems(user);
+      const showCompleted = showWorkspaceTabs && !isSupport(user);
+      const canManage = showWorkspaceTabs && isInspectorOrSuperuser(user);
 
       const tabs = [
         { id: 'dashboard', label: 'Hub' },
-        { id: 'board', label: 'Board' },
+        ...(showWorkspaceTabs ? [{ id: 'board', label: 'Board' }] : []),
         ...(showMyTasks ? [{ id: 'my_tasks', label: 'My Tasks' }] : []),
         ...(showCompleted ? [{ id: 'completed', label: 'Completed' }] : []),
         ...(canManage ? [{ id: 'manage', label: 'Manage' }] : [])
@@ -4019,6 +4225,8 @@
         main.innerHTML = renderDashboardView();
       } else if (state.activeTab === 'orders' && !isCleanerRole()) {
         main.innerHTML = renderOrdersView();
+      } else if (!state.myDayOpened) {
+        main.innerHTML = renderDashboardView();
       } else if (state.activeTab === 'my_tasks') {
         main.innerHTML = renderMyTasksView();
       } else if (state.activeTab === 'completed') {
