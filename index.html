@@ -460,10 +460,33 @@
       };
     }
 
+    function parseOrderNotesAndCaseQty(rawNotes) {
+      const raw = String(rawNotes || '');
+      const match = raw.match(/(?:^|\n)\[CASE_QTY:(\d+)\](?:\n|$)/);
+      const caseQty = match ? Math.max(0, parseInt(match[1], 10) || 0) : 0;
+      const notes = match ? raw.replace(match[0], '').replace(/^\n/, '').trim() : raw.trim();
+      return { caseQty, notes };
+    }
+
+    function encodeOrderNotesAndCaseQty(notes, caseQty) {
+      const parsed = parseOrderNotesAndCaseQty(notes);
+      const cleanNotes = parsed.notes;
+      const safeCaseQty = Math.max(0, parseInt(caseQty, 10) || 0);
+      return safeCaseQty > 0 ? `[CASE_QTY:${safeCaseQty}]${cleanNotes ? `\n${cleanNotes}` : ''}` : cleanNotes;
+    }
+
+    function getOrderQuantityLabel(item) {
+      const parsedNotes = parseOrderNotesAndCaseQty(item?.notes || '');
+      const caseQty = Math.max(0, parseInt(item?.caseQty, 10) || parsedNotes.caseQty || 0);
+      return caseQty > 0 ? `Cases: ${caseQty}` : `Qty: ${esc(Math.max(1, parseInt(item?.qty, 10) || 1))}`;
+    }
+
     function mapOrderItemFromDb(r) {
+      const parsedNotes = parseOrderNotesAndCaseQty(r.notes || '');
       return {
         id: r.id, sheetId: r.sheet_id, name: String(r.name || '').trim(),
-        qty: Math.max(1, parseInt(r.qty, 10) || 1), category: r.category || '', notes: r.notes || '',
+        qty: Math.max(1, parseInt(r.qty, 10) || 1), category: r.category || '', notes: parsedNotes.notes,
+        caseQty: parsedNotes.caseQty,
         status: ORDER_STATUSES.includes(r.status) ? r.status : 'Needed',
         orderedDate: r.ordered_date || '', orderedTime: r.ordered_time || '',
         requestedBy: r.requested_by || null, updatedAt: r.updated_at || null, deletedAt: r.deleted_at || null
@@ -2518,7 +2541,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const nextMondayLabel = getUpcomingMondayDateString(), createdAtLabel = formatShortDate(), newSheetId = uid('sheet');
       const carriedItems = (prevSheet?.items || []).filter(item => item.status !== 'Received').map(item => ({
         id: uid('ord'), sheetId: newSheetId, name: item.name, qty: item.qty,
-        category: item.category || '', notes: item.notes || '', status: item.status,
+        category: item.category || '', caseQty: Math.max(0, parseInt(item.caseQty, 10) || 0),
+        notes: encodeOrderNotesAndCaseQty(item.notes || '', item.caseQty),
+        status: item.status,
         orderedDate: item.orderedDate || '', orderedTime: item.orderedTime || ''
       }));
       let createdSheet = { id: newSheetId, mondayDate: nextMondayLabel, createdAt: createdAtLabel, isArchived: false, items: carriedItems };
@@ -2580,10 +2605,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
               onkeydown="if(event.key==='Enter'){event.preventDefault();saveOrderItemModal();}"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
           </div>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <div>
               <label for="orderItemQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">Quantity Needed</label>
               <input id="orderItemQtyInput" type="number" min="1" value="1" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+            <div>
+              <label for="orderItemCaseQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">Quantity of Cases</label>
+              <input id="orderItemCaseQtyInput" type="number" min="0" value="0" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
             </div>
             <div>
               <label for="orderItemStatusSelect" class="block text-xs font-semibold text-slate-700 mb-1">Initial Status</label>
@@ -2606,13 +2635,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!canAddItemsToSheet(sheet)) { closeModal(); return; }
       const name = document.getElementById('orderItemNameInput')?.value.trim();
       const qty = Math.max(1, parseInt(document.getElementById('orderItemQtyInput')?.value, 10) || 1);
+      const caseQty = Math.max(0, parseInt(document.getElementById('orderItemCaseQtyInput')?.value, 10) || 0);
       const status = document.getElementById('orderItemStatusSelect')?.value === 'Wishlist' ? 'Wishlist' : 'Needed';
       if (!name) { alert('Please enter an item name or description.'); return; }
-      const newItem = { id: uid('ord'), sheetId: sheet.id, name, qty, category: '', notes: '', status, orderedDate: '', orderedTime: '', requestedBy: getCurrentUser()?.id || null };
+      const newItem = { id: uid('ord'), sheetId: sheet.id, name, qty, caseQty, category: '', notes: '', status, orderedDate: '', orderedTime: '', requestedBy: getCurrentUser()?.id || null };
       const client = initSupabaseClient();
       if (client) {
         const { data, error } = await client.from('order_items')
-          .insert({ id: newItem.id, sheet_id: sheet.id, name: newItem.name, qty: newItem.qty, status: newItem.status, ordered_date: '', ordered_time: '', requested_by: newItem.requestedBy })
+          .insert({ id: newItem.id, sheet_id: sheet.id, name: newItem.name, qty: newItem.qty, notes: encodeOrderNotesAndCaseQty('', newItem.caseQty), status: newItem.status, ordered_date: '', ordered_time: '', requested_by: newItem.requestedBy })
           .select('updated_at').single();
         if (error) { showToast('Failed to add order item'); return; }
         if (data?.updated_at) { newItem.updatedAt = data.updated_at; state.orderItemsSyncBySheet[sheet.id] = maxIsoTimestamp(state.orderItemsSyncBySheet[sheet.id], data.updated_at); }
@@ -2635,10 +2665,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
               onkeydown="if(event.key==='Enter'){event.preventDefault();saveEditOrderItemModal('${item.id}');}"
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
           </div>
-          <div class="grid grid-cols-2 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
             <div>
               <label for="editOrderItemQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">Quantity Needed</label>
               <input id="editOrderItemQtyInput" type="number" min="1" value="${esc(item.qty)}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            </div>
+            <div>
+              <label for="editOrderItemCaseQtyInput" class="block text-xs font-semibold text-slate-700 mb-1">Quantity of Cases</label>
+              <input id="editOrderItemCaseQtyInput" type="number" min="0" value="${esc(item.caseQty || 0)}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
             </div>
             <div>
               <label for="editOrderItemStatusSelect" class="block text-xs font-semibold text-slate-700 mb-1">Status</label>
@@ -2663,18 +2697,20 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!item) { closeModal(); return; }
       const name = document.getElementById('editOrderItemNameInput')?.value.trim();
       const qty = Math.max(1, parseInt(document.getElementById('editOrderItemQtyInput')?.value, 10) || 1);
+      const caseQty = Math.max(0, parseInt(document.getElementById('editOrderItemCaseQtyInput')?.value, 10) || 0);
       const nextStatus = document.getElementById('editOrderItemStatusSelect')?.value;
       if (!name) { alert('Please enter an item name or description.'); return; }
       const validStatus = ORDER_STATUSES.includes(nextStatus) ? nextStatus : item.status;
       const statusChanged = validStatus !== item.status;
-      item.name = name; item.qty = qty; item.status = validStatus;
+      item.name = name; item.qty = qty; item.caseQty = caseQty; item.notes = parseOrderNotesAndCaseQty(item.notes || '').notes; item.status = validStatus;
+      item.notes = encodeOrderNotesAndCaseQty(item.notes, item.caseQty);
       if (statusChanged && validStatus === 'Ordered') { item.orderedDate = formatShortDate(); item.orderedTime = nowTime(); }
       else if (validStatus === 'Not Arrived' && !item.orderedDate) { item.orderedDate = formatShortDate(); }
 
       const client = initSupabaseClient();
       if (client) {
         const { data, error } = await client.from('order_items')
-          .update({ name: item.name, qty: item.qty, status: item.status, ordered_date: item.orderedDate, ordered_time: item.orderedTime })
+          .update({ name: item.name, qty: item.qty, notes: item.notes, status: item.status, ordered_date: item.orderedDate, ordered_time: item.orderedTime })
           .eq('id', item.id).select('updated_at').maybeSingle();
         if (error) { showToast('Failed to save item'); return; }
         if (data?.updated_at) { item.updatedAt = data.updated_at; state.orderItemsSyncBySheet[sheet.id] = maxIsoTimestamp(state.orderItemsSyncBySheet[sheet.id], data.updated_at); }
@@ -2754,13 +2790,18 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           <div class="text-sm font-bold">MOD: ${esc(state.modName || '—')}</div>
         </div>
         <table class="w-full border-collapse text-xs">
-          <thead><tr class="bg-slate-50"><th class="border px-2 py-1.5 text-left">Item / Description</th><th class="border px-2 py-1.5 text-center w-20">Qty</th><th class="border px-2 py-1.5 text-left w-32">Status</th><th class="border px-2 py-1.5 text-left">Ordered Date / Time</th></tr></thead>
+          <thead><tr class="bg-slate-50"><th class="border px-2 py-1.5 text-left">Item / Description</th><th class="border px-2 py-1.5 text-center w-24">Quantity</th><th class="border px-2 py-1.5 text-left w-32">Status</th><th class="border px-2 py-1.5 text-left">Ordered Date / Time</th></tr></thead>
           <tbody>
             ${items.length ? items.map(item => {
               const stamp = item.status === 'Not Arrived'
                 ? (item.orderedDate ? `Ordered: ${item.orderedDate}${item.orderedTime ? ` · ${item.orderedTime}` : ''}` : '—')
                 : ([item.orderedDate, item.orderedTime].filter(Boolean).join(' · ') || '—');
-              return `<tr><td class="border px-2 py-1.5 font-bold">${esc(item.name)}</td><td class="border px-2 py-1.5 text-center font-semibold">${esc(item.qty)}</td><td class="border px-2 py-1.5 font-bold">${esc(item.status)}</td><td class="border px-2 py-1.5">${esc(stamp)}</td></tr>`;
+              const parsedNotes = parseOrderNotesAndCaseQty(item.notes || '');
+              const caseQty = Math.max(0, parseInt(item.caseQty, 10) || parsedNotes.caseQty || 0);
+              const quantityText = caseQty > 0
+                ? `Cases: ${caseQty}`
+                : `Qty: ${Math.max(1, parseInt(item.qty, 10) || 1)}`;
+              return `<tr><td class="border px-2 py-1.5 font-bold">${esc(item.name)}</td><td class="border px-2 py-1.5 text-center font-semibold">${esc(quantityText)}</td><td class="border px-2 py-1.5 font-bold">${esc(item.status)}</td><td class="border px-2 py-1.5">${esc(stamp)}</td></tr>`;
             }).join('') : `<tr><td colspan="4" class="border px-2 py-3 text-center text-slate-500">No items on this order sheet.</td></tr>`}
           </tbody>
         </table>`;
@@ -2807,7 +2848,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                   <div class="min-w-0 space-y-0.5 flex-1">
                     <div class="flex items-center flex-wrap gap-2">
                       <span class="font-extrabold text-sm text-slate-900">${esc(item.name)}</span>
-                      <span class="px-2 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[11px] font-bold">Qty: ${esc(item.qty)}</span>
+                      <span class="px-2 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[11px] font-bold">${getOrderQuantityLabel(item)}</span>
                     </div>
                     ${showOrderedStamp ? `<div class="text-[11px] font-bold text-slate-800">Ordered: ${esc([item.orderedDate, item.orderedTime].filter(Boolean).join(' · '))}</div>` : ''}
                     ${showNotArrivedStamp ? `<div class="text-[11px] font-bold text-red-950">Marked Ordered: ${esc(item.orderedDate)}</div>` : ''}
@@ -2855,7 +2896,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     function getScheduleOccupancyPct(statObj) {
       const inHouse = getScheduleInHouseCount(statObj);
-      return Math.round((inHouse / PROPERTY_ROOM_COUNT) * 100);
+      return ((inHouse / PROPERTY_ROOM_COUNT) * 100).toFixed(2);
     }
 
     async function syncScheduleWeeksOnDemand() {
@@ -3202,8 +3243,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                   ${canEdit ? '<td class="border border-slate-200 bg-slate-50"></td>' : ''}
                 </tr>
 
-                ${activeDeptRows.length ? activeDeptRows.map(row => `
-                  <tr class="hover:bg-slate-50/70">
+                ${activeDeptRows.length ? activeDeptRows.map((row, rowIndex) => `
+                  <tr class="${rowIndex % 2 === 1 ? 'bg-slate-100' : 'bg-white'} hover:bg-slate-50/70">
                     <td class="border border-slate-200 px-2 py-1.5">
                       <input type="text" value="${esc(row.name || '')}" ${disabledAttr} placeholder="Employee name..."
                         oninput="updateScheduleEmployeeName('${row.id}', this.value)"
@@ -4059,21 +4100,21 @@ function getMaintLocationKey(ticket) {
       if (isTurn && a.status === 'Rolled') return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED' };
       if (isTurn && a.status === 'LCO') return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: a.lcoTime ? `LCO ${a.lcoTime}` : 'LCO' };
       if (!isTurn && a.status === 'N/S') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'N/S' };
-      if (!isTurn && a.status === 'DND' && a.dndVerifiedAt) return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-teal-700 text-white', badgeText: `DND VERIFIED ${a.dndVerifiedAt}` };
+      if (!isTurn && a.status === 'DND' && a.dndVerifiedAt) return { lineClass: 'bg-red-100 border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: `DND VERIFIED ${a.dndVerifiedAt}` };
       if (!isTurn && a.status === 'O/C') return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'O/C' };
       if (isTurn && isAwaitingInspection(a)) {
         if (a.status === 'ARC') return { lineClass: 'flash-light-blue border-blue-400', badgeClass: 'bg-violet-600 text-white', badgeText: 'ARC' };
         return { lineClass: 'flash-light-green border-green-400', badgeClass: 'bg-emerald-600 text-white', badgeText: a.status };
       }
       if (isTurn && isTurnoverOrangeHighlight(a)) return { lineClass: 'bg-orange-100 border-orange-400', badgeClass: 'bg-orange-600 text-white', badgeText: a.status || 'DUE' };
-      if (isDeepCleanPinkHighlight(a)) return { lineClass: 'bg-pink-100 border-pink-300', badgeClass: 'bg-pink-600 text-white', badgeText: a.status || (isTurn ? 'DUE' : 'STAYOVER') };
+      if (isDeepCleanPinkHighlight(a)) return { lineClass: 'bg-pink-100 border-pink-300', badgeClass: 'bg-pink-600 text-white', badgeText: a.status || (isTurn ? 'DUE' : 'O/D') };
       if (isTurn && a.status === 'Bed/s Made' && !a.inspectorCompleted) return { lineClass: 'bg-blue-200 border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'Bed/s Made' };
       if (isTurn && isTurnoverProgressYellowHighlight(a)) return { lineClass: 'bg-yellow-200 border-yellow-400', badgeClass: 'bg-amber-600 text-white', badgeText: a.status };
       if (a.status === 'DND') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'DND' };
       if (a.status === 'OCC') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'OCC' };
-      if (!isTurn && a.fullClean) return { lineClass: 'bg-purple-200 border-purple-400', badgeClass: 'bg-purple-700 text-white', badgeText: a.status || 'STAYOVER' };
+      if (!isTurn && a.fullClean) return { lineClass: 'bg-purple-200 border-purple-400', badgeClass: 'bg-purple-700 text-white', badgeText: a.status || 'O/D' };
       if (isTurn && a.status === 'DUE') return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-black text-white', badgeText: 'DUE' };
-      return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-slate-200 text-slate-700', badgeText: a.status || (isTurn ? 'V/D' : 'STAYOVER') };
+      return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-slate-200 text-slate-700', badgeText: a.status || (isTurn ? 'V/D' : 'O/D') };
     }
 
     function renderCompactRoomRow(a, { allowExpand = true, showAssigneeInline = false, showCompletedStamp = false } = {}) {
@@ -4184,7 +4225,7 @@ function getMaintLocationKey(ticket) {
             ${canManage ? `<button type="button" onclick="openCreateMaintTicketModal('${a.roomId}', '${a.id}')" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold border border-amber-300">Maint Ticket</button>` : ''}
             ${needsCleanStepFirst || canCompleteTurnoverAsCleanerOrSupport ? `<button type="button" onclick="attemptCompleteRoom('${a.id}', 'V/C')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Room (V/C)</button>` : ''}
             ${canCompleteTurnoverAsInspector ? `<button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Turnover (V/I)</button>` : ''}
-            ${showStayoverVerifyDND ? `<button type="button" onclick="verifyStayoverDND('${a.id}')" class="px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-600 text-white text-xs font-extrabold">Verify DND</button>` : ''}
+            ${showStayoverVerifyDND ? `<button type="button" onclick="verifyStayoverDND('${a.id}')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold">Verify DND</button>` : ''}
             ${showStayoverCompleteOC ? `<button type="button" onclick="attemptCompleteRoom('${a.id}', 'O/C')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete (O/C)</button>` : ''}
             ${canReject ? `<button type="button" onclick="openRejectModal('${a.id}')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold">Reject</button>` : ''}
             ${canUndoInspection ? `<button type="button" onclick="undoInspection('${a.id}')" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-xs font-extrabold">Undo Inspection</button>` : ''}
