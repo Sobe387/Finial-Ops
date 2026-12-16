@@ -2812,6 +2812,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (status === 'Ordered') return 'bg-yellow-200 border-yellow-400';
       if (status === 'Delayed' || status === 'Back-Order' || status === 'Not Arrived') return 'bg-red-200 border-red-400';
       if (status === 'Received') return 'bg-green-200 border-green-400';
+      if (status === 'Wishlist') return 'bg-purple-200 border-purple-400';
       return 'bg-white border-slate-200';
     }
 
@@ -3912,7 +3913,7 @@ function getMaintLocationKey(ticket) {
       }
       const sub = document.getElementById('headerSubtitle');
       if (sub) {
-        const modText = state.modName ? ` · MOD: ${state.modName}` : '';
+        const modText = state.workspaceMode === 'hub' ? '' : (state.modName ? ` · MOD: ${state.modName}` : '');
         sub.textContent = `${user.name} · ${user.role}${modText} · ${todayDateString()}`;
       }
       const headerHubBtn = document.getElementById('headerHubBtn');
@@ -4084,11 +4085,6 @@ function getMaintLocationKey(ticket) {
                 <button type="button" onclick="openChangeMyPinModal()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">Change My Pin</button>
               </div>
             </div>
-            <div class="flex items-center gap-2 pt-1 border-t border-slate-100">
-              <label for="hubModInput" class="text-xs font-bold text-slate-600 shrink-0">MOD:</label>
-              <input id="hubModInput" type="text" value="${esc(state.modName || '')}" placeholder="Manager on Duty name..."
-                onchange="saveModName(this.value)" class="flex-1 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-white" />
-            </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4132,6 +4128,7 @@ function getMaintLocationKey(ticket) {
       const isTurn = a.sectionType === 'Turnover';
       const displayStatus = !isTurn && a.status === 'DUE' ? 'O/D' : (a.status || (isTurn ? 'V/D' : 'O/D'));
       if (a.rejected) return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: 'REJECTED' };
+      if (a.ooo || a.status === 'OOO') return { lineClass: 'bg-zinc-100 border-zinc-400', badgeClass: 'bg-zinc-800 text-white', badgeText: 'OOO' };
       if (isTurn && (a.status === 'V/I' || a.inspectorCompleted)) return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'V/I' };
       if (isTurn && a.status === 'Rolled') return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED' };
       if (isTurn && a.status === 'LCO') return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: a.lcoTime ? `LCO ${a.lcoTime}` : 'LCO' };
@@ -4172,13 +4169,19 @@ function getMaintLocationKey(ticket) {
       return `
         <div class="border rounded-xl shadow-xs transition ${style.lineClass} ${unassignedFlash}">
           <div onclick="${allowExpand ? `toggleExpand('${a.id}')` : ''}" class="px-3 py-2 flex items-center justify-between gap-2 ${allowExpand ? 'cursor-pointer' : ''}">
-            <div class="flex items-center flex-wrap gap-1.5 min-w-0">
-              <span class="font-extrabold text-sm text-slate-900">${esc(room.number)}</span>
-              <span class="text-[11px] text-slate-600 truncate max-w-[130px]">${esc(room.type)}</span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${style.badgeClass}">${esc(style.badgeText)}</span>
-              ${tags.map(tg => `<span class="px-1.5 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[10px] font-bold">${esc(tg)}</span>`).join('')}
-              ${totalTasksCount ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${openTasksCount ? 'bg-amber-200 text-amber-950' : 'bg-emerald-200 text-emerald-950'}">${openTasksCount ? `${openTasksCount} task${openTasksCount > 1 ? 's' : ''}` : `${totalTasksCount}/${totalTasksCount} done`}</span>` : ''}
-              ${noteText ? `<span class="text-[11px] font-semibold truncate max-w-[170px] ${a.rejected ? 'text-red-800' : 'text-slate-700'}">· ${esc(noteText)}</span>` : ''}
+            <div class="flex items-start gap-2 min-w-0">
+              <div class="flex flex-col items-start gap-1 shrink-0">
+                <div class="flex items-baseline gap-1.5">
+                  <span class="font-extrabold text-sm text-slate-900">${esc(room.number)}</span>
+                  <span class="text-[11px] text-slate-600 truncate max-w-[130px]">${esc(room.type)}</span>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${style.badgeClass}">${esc(style.badgeText)}</span>
+              </div>
+              <div class="flex items-center flex-wrap gap-1.5 min-w-0 pt-0.5">
+                ${tags.map(tg => `<span class="px-1.5 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[10px] font-bold">${esc(tg)}</span>`).join('')}
+                ${totalTasksCount ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${openTasksCount ? 'bg-amber-200 text-amber-950' : 'bg-emerald-200 text-emerald-950'}">${openTasksCount ? `${openTasksCount} task${openTasksCount > 1 ? 's' : ''}` : `${totalTasksCount}/${totalTasksCount} done`}</span>` : ''}
+                ${noteText ? `<span class="text-[11px] font-semibold truncate max-w-[170px] ${a.rejected ? 'text-red-800' : 'text-slate-700'}">· ${esc(noteText)}</span>` : ''}
+              </div>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               ${showAssigneeInline ? `<span class="text-[11px] font-bold ${a.assignedTo ? 'text-slate-700' : 'text-red-700'}">${esc(assigneeName)}</span>` : ''}
@@ -4276,11 +4279,17 @@ function getMaintLocationKey(ticket) {
       const user = getCurrentUser();
       if (user.role === 'Cleaner') {
         const myRooms = state.assignments.filter(a => a.assignedTo === user.id && !isCompletedForUserQueue(a, user)).sort(compareRoomNumOnly);
+        const myTurnovers = myRooms.filter(a => a.sectionType === 'Turnover');
+        const myStayovers = myRooms.filter(a => a.sectionType === 'Stayover');
         const myTasks = state.standaloneTasks.filter(t => t.assignedTo === user.id && !t.done);
         return `
           <div class="space-y-4">
-            <div class="flex items-center justify-between"><h2 class="text-base font-extrabold text-slate-900">My Assigned Rooms (${myRooms.length})</h2><span class="text-xs text-slate-500">Tap a room to update</span></div>
-            ${myRooms.length ? `<div class="space-y-2">${myRooms.map(a => renderCompactRoomRow(a, { allowExpand: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No active rooms assigned to you right now.</div>`}
+            <div class="space-y-2"><div class="flex items-center justify-between"><h2 class="text-base font-extrabold text-slate-900">Turnovers (${myTurnovers.length})</h2><span class="text-xs text-slate-500">Tap a room to update</span></div>
+              ${myTurnovers.length ? `<div class="space-y-2">${myTurnovers.map(a => renderCompactRoomRow(a, { allowExpand: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-400">No active turnovers assigned to you.</div>`}
+            </div>
+            <div class="space-y-2"><div class="flex items-center justify-between"><h2 class="text-base font-extrabold text-slate-900">Stayovers (${myStayovers.length})</h2><span class="text-xs text-slate-500">Tap a room to update</span></div>
+              ${myStayovers.length ? `<div class="space-y-2">${myStayovers.map(a => renderCompactRoomRow(a, { allowExpand: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-400">No active stayovers assigned to you.</div>`}
+            </div>
             <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">My General Tasks (${myTasks.length})</h3>
               ${myTasks.length ? myTasks.map(t => `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs cursor-pointer"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleStandaloneTask('${t.id}')" class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${esc(t.title)}</span></div><span class="text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">Task</span></label>`).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No general tasks assigned.</div>`}
             </div>
@@ -4347,8 +4356,15 @@ function getMaintLocationKey(ticket) {
       const user = getCurrentUser();
       if (user.role === 'Cleaner') {
         const doneRooms = state.assignments.filter(a => (a.assignedTo === user.id || a.cleanedBy === user.name) && isCompletedForUserQueue(a, user)).sort(compareRoomNumOnly);
+        const doneTurnovers = doneRooms.filter(a => a.sectionType === 'Turnover');
+        const doneStayovers = doneRooms.filter(a => a.sectionType === 'Stayover');
         const doneTasks = state.standaloneTasks.filter(t => t.assignedTo === user.id && t.done);
-        return `<div class="space-y-4"><h2 class="text-base font-extrabold text-slate-900">My Completed Today (${doneRooms.length + doneTasks.length})</h2>${doneRooms.length ? `<div class="space-y-2">${doneRooms.map(a => renderCompactRoomRow(a, { allowExpand: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-400">No completed rooms yet today.</div>`}${doneTasks.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Tasks (${doneTasks.length})</h3>${doneTasks.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${esc(t.title)}</span><span class="text-emerald-700 font-bold">${esc(t.completedAt || 'Done')}</span></div>`).join('')}</div>` : ''}</div>`;
+        return `<div class="space-y-4">
+          <h2 class="text-base font-extrabold text-slate-900">My Completed Today (${doneRooms.length + doneTasks.length})</h2>
+          <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Turnovers (${doneTurnovers.length})</h3>${doneTurnovers.length ? `<div class="space-y-2">${doneTurnovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed turnovers yet today.</div>`}</div>
+          <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Stayovers (${doneStayovers.length})</h3>${doneStayovers.length ? `<div class="space-y-2">${doneStayovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed stayovers yet today.</div>`}</div>
+          ${doneTasks.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Tasks (${doneTasks.length})</h3>${doneTasks.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${esc(t.title)}</span><span class="text-emerald-700 font-bold">${esc(t.completedAt || 'Done')}</span></div>`).join('')}</div>` : ''}
+        </div>`;
       }
       if (isSupport(user)) {
         const completedTurnovers = state.assignments.filter(a => a.sectionType === 'Turnover' && ['V/C', 'ARC', 'V/I'].includes(a.status)).sort(compareRoomNumOnly);
