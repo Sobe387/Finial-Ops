@@ -309,6 +309,7 @@
     const noteModalDrafts = new Map();
     let activeNoteModalAssignmentId = null;
     let draftRoomTasks = [];
+    let roomAssignmentSaveInProgress = false;
 
     function initSupabaseClient() {
       if (!window.supabase || !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) { syncStatus = 'local'; return null; }
@@ -390,11 +391,13 @@
 
     function mapAssignmentFromDb(r) {
       const snap = r.prev_snapshot || {};
-      const status = r.status === 'OOO' ? (r.assigned_to ? 'DUE' : 'V/D') : r.status;
+      const sectionType = r.section_type || 'Turnover';
+      const rawStatus = r.status === 'OOO' ? (r.assigned_to ? 'DUE' : 'V/D') : r.status;
+      const status = sectionType === 'Stayover' && rawStatus === 'DUE' ? null : rawStatus;
       const isVI = status === 'V/I' || Boolean(r.inspector_completed);
       return {
         id: r.id, boardEpoch: Number(r.board_epoch) || 1, roomId: r.room_id,
-        sectionType: r.section_type || 'Turnover',
+        sectionType,
         priority: Boolean(r.priority), vip: Boolean(r.vip),
         deepClean: Boolean(r.deep_clean), fullClean: Boolean(r.full_clean),
         sheetsChanged: Boolean(r.sheets_changed),
@@ -2341,45 +2344,77 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     async function saveNewRoomAssignment() {
-      const roomId = document.getElementById('assignRoomSelect')?.value;
-      const sectionType = document.getElementById('assignSectionSelect')?.value || 'Turnover';
-      const assignedTo = document.getElementById('assignUserSelect')?.value || null;
-      const roomObj = getRoom(roomId);
-      const vip = Boolean(document.getElementById('assignVipChk')?.checked);
-      const deepClean = sectionType === 'Turnover' && Boolean(document.getElementById('assignDeepCleanChk')?.checked);
-      const priorityChecked = Boolean(document.getElementById('assignPriorityChk')?.checked);
-      const priority = priorityChecked || (sectionType === 'Turnover' && Boolean(roomObj?.priorityRoom) && !deepClean);
-      const fullClean = sectionType === 'Stayover' && Boolean(document.getElementById('assignFullCleanChk')?.checked);
-      const note = document.getElementById('assignNoteInput')?.value.trim() || '';
-      if (!roomId) { alert('Please add a room in Master Room Roster first.'); return; }
+      if (roomAssignmentSaveInProgress) return;
+      roomAssignmentSaveInProgress = true;
+      try {
+        const roomId = document.getElementById('assignRoomSelect')?.value;
+        const sectionType = document.getElementById('assignSectionSelect')?.value || 'Turnover';
+        const assignedTo = document.getElementById('assignUserSelect')?.value || null;
+        const roomObj = getRoom(roomId);
+        const vip = Boolean(document.getElementById('assignVipChk')?.checked);
+        const deepClean = sectionType === 'Turnover' && Boolean(document.getElementById('assignDeepCleanChk')?.checked);
+        const priorityChecked = Boolean(document.getElementById('assignPriorityChk')?.checked);
+        const priority = priorityChecked || (sectionType === 'Turnover' && Boolean(roomObj?.priorityRoom) && !deepClean);
+        const fullClean = sectionType === 'Stayover' && Boolean(document.getElementById('assignFullCleanChk')?.checked);
+        const note = document.getElementById('assignNoteInput')?.value.trim() || '';
+        if (!roomId || !roomObj || roomObj.deletedAt) { alert('Please add a room in Master Room Roster first.'); return; }
 
-      const assignedUser = assignedTo ? getUser(assignedTo) : null;
-      const initialStatus = assignedUser && assignedUser.role === 'Cleaner' ? 'DUE' : (sectionType === 'Turnover' ? 'V/D' : null);
-
-      const newAssignment = {
-        id: uid('a'), boardEpoch: Number(state.boardEpoch) || 1, roomId, sectionType,
-        priority, vip, deepClean, fullClean, sheetsChanged: false, ooo: false,
-        status: initialStatus, rolledFromStatus: '', assignedTo, everAssigned: Boolean(assignedTo),
-        lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null, note,
-        cleanedBy: '', inspectedBy: '', vcAt: null, viAt: null, inspectorCompleted: false,
-        rejected: false, rejectedReason: '',
-        prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
-        prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
-        tasks: draftRoomTasks.map(t => ({ ...t }))
-      };
-
-      const client = initSupabaseClient();
-      if (client) {
-        const { data, error } = await client.from('assignments').insert(mapAssignmentToDbInsert(newAssignment)).select('updated_at').single();
-        if (error) { showToast('Failed to assign room'); return; }
-        if (data?.updated_at) {
-          newAssignment.updatedAt = data.updated_at;
-          state.lastAssignmentsSync = maxIsoTimestamp(state.lastAssignmentsSync, data.updated_at);
+        const roomNumberKey = String(roomObj.number || '').trim().toLocaleLowerCase();
+        if (!roomNumberKey) { showToast('Room must have a room number before it can be assigned.'); return; }
+        const hasLocalAssignment = state.assignments.some(a => {
+          const assignedRoom = getRoom(a.roomId);
+          return !a.deletedAt && String(assignedRoom?.number || '').trim().toLocaleLowerCase() === roomNumberKey;
+        });
+        if (hasLocalAssignment) {
+          showToast(`Room ${roomObj.number} already has an assignment.`);
+          return;
         }
+
+        const client = initSupabaseClient();
+        if (client) {
+          const matchingRoomIds = state.rooms
+            .filter(r => !r.deletedAt && String(r.number || '').trim().toLocaleLowerCase() === roomNumberKey)
+            .map(r => r.id);
+          const { data: existing, error: checkError } = await client.from('assignments')
+            .select('id')
+            .eq('board_epoch', Number(state.boardEpoch) || 1)
+            .is('deleted_at', null)
+            .in('room_id', matchingRoomIds);
+          if (checkError) { showToast('Could not check whether the room is already assigned'); return; }
+          if (existing?.length) {
+            showToast(`Room ${roomObj.number} already has an assignment.`);
+            return;
+          }
+        }
+
+        const assignedUser = assignedTo ? getUser(assignedTo) : null;
+        const initialStatus = sectionType === 'Stayover' ? null : (assignedUser?.role === 'Cleaner' ? 'DUE' : 'V/D');
+        const newAssignment = {
+          id: uid('a'), boardEpoch: Number(state.boardEpoch) || 1, roomId, sectionType,
+          priority, vip, deepClean, fullClean, sheetsChanged: false, ooo: false,
+          status: initialStatus, rolledFromStatus: '', assignedTo, everAssigned: Boolean(assignedTo),
+          lcoTime: '', dndVerifiedAt: null, nsVerifiedAt: null, note,
+          cleanedBy: '', inspectedBy: '', vcAt: null, viAt: null, inspectorCompleted: false,
+          rejected: false, rejectedReason: '',
+          prevStatus: null, prevVcAt: null, prevCleanedBy: '', prevInspectorCompleted: false, prevInspectedBy: '', prevViAt: null, prevDndVerifiedAt: null, prevNsVerifiedAt: null,
+          prevPriority: null, prevVip: null, prevDeepClean: null, prevFullClean: null, prevSheetsChanged: null,
+          tasks: draftRoomTasks.map(t => ({ ...t }))
+        };
+
+        if (client) {
+          const { data, error } = await client.from('assignments').insert(mapAssignmentToDbInsert(newAssignment)).select('updated_at').single();
+          if (error) { showToast('Failed to assign room'); return; }
+          if (data?.updated_at) {
+            newAssignment.updatedAt = data.updated_at;
+            state.lastAssignmentsSync = maxIsoTimestamp(state.lastAssignmentsSync, data.updated_at);
+          }
+        }
+        draftRoomTasks = []; state.assignments.push(newAssignment);
+        persistLocal(); closeModal(); render();
+        showToast(assignedTo ? 'Room assigned.' : 'Unassigned room added.');
+      } finally {
+        roomAssignmentSaveInProgress = false;
       }
-      draftRoomTasks = []; state.assignments.push(newAssignment);
-      persistLocal(); closeModal(); render();
-      showToast(assignedTo ? 'Room assigned.' : 'Unassigned room added.');
     }
 
     function openAddStandaloneTaskModal() {
@@ -4095,6 +4130,7 @@ function getMaintLocationKey(ticket) {
 
     function getCompactRoomLineStyle(a) {
       const isTurn = a.sectionType === 'Turnover';
+      const displayStatus = !isTurn && a.status === 'DUE' ? 'O/D' : (a.status || (isTurn ? 'V/D' : 'O/D'));
       if (a.rejected) return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: 'REJECTED' };
       if (isTurn && (a.status === 'V/I' || a.inspectorCompleted)) return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'V/I' };
       if (isTurn && a.status === 'Rolled') return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED' };
@@ -4112,9 +4148,9 @@ function getMaintLocationKey(ticket) {
       if (isTurn && isTurnoverProgressYellowHighlight(a)) return { lineClass: 'bg-yellow-200 border-yellow-400', badgeClass: 'bg-amber-600 text-white', badgeText: a.status };
       if (a.status === 'DND') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'DND' };
       if (a.status === 'OCC') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'OCC' };
-      if (!isTurn && a.fullClean) return { lineClass: 'bg-purple-200 border-purple-400', badgeClass: 'bg-purple-700 text-white', badgeText: a.status || 'O/D' };
+      if (!isTurn && a.fullClean) return { lineClass: 'bg-purple-200 border-purple-400', badgeClass: 'bg-purple-700 text-white', badgeText: displayStatus };
       if (isTurn && a.status === 'DUE') return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-black text-white', badgeText: 'DUE' };
-      return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-slate-200 text-slate-700', badgeText: a.status || (isTurn ? 'V/D' : 'O/D') };
+      return { lineClass: 'bg-white border-slate-200', badgeClass: 'bg-slate-200 text-slate-700', badgeText: displayStatus };
     }
 
     function renderCompactRoomRow(a, { allowExpand = true, showAssigneeInline = false, showCompletedStamp = false } = {}) {
@@ -4353,11 +4389,30 @@ function getMaintLocationKey(ticket) {
 
     function openEODReport() {
       if (!canManageBoardAssignments()) return;
-      const sorted = [...state.assignments].sort(compareRoomNumOnly);
+      const reportGroups = [
+        { label: 'Turnovers', assignments: state.assignments.filter(a => a.sectionType === 'Turnover' && a.status !== 'Rolled' && !a.ooo && a.status !== 'OOO') },
+        { label: 'Stayovers', assignments: state.assignments.filter(a => a.sectionType === 'Stayover' && a.status !== 'Rolled' && !a.ooo && a.status !== 'OOO') },
+        { label: 'Rolled Rooms', assignments: state.assignments.filter(a => a.status === 'Rolled' && !a.ooo) },
+        { label: 'Rooms OOO', assignments: state.assignments.filter(a => a.ooo || a.status === 'OOO') }
+      ];
+      const reportRows = reportGroups.map(group => {
+        const rows = group.assignments.sort(compareRoomNumOnly).map(a => {
+          const room = getRoom(a.roomId), cleaner = a.cleanedBy || (a.assignedTo ? getUser(a.assignedTo)?.name : '') || '—';
+          const statusLabel = a.ooo || a.status === 'OOO'
+            ? 'OOO'
+            : (a.sectionType === 'Stayover' && a.status === 'DUE'
+              ? 'O/D'
+              : (a.status === 'LCO' && a.lcoTime ? `LCO (${a.lcoTime})` : (a.status || (a.sectionType === 'Stayover' ? 'O/D' : '—'))));
+          const taskSummary = (a.tasks && a.tasks.length) ? `Tasks: ${a.tasks.map(t => `${t.done ? '[x]' : '[ ]'} ${t.text}`).join('; ')}` : '';
+          const noteSummary = [a.rejected && a.rejectedReason ? `Rejected: ${a.rejectedReason}` : '', a.note || '', taskSummary].filter(Boolean).join(' | ');
+          return `<tr><td class="border px-2 py-1 font-bold">${esc(room?.number || '')}</td><td class="border px-2 py-1">${esc(room?.type || '')}</td><td class="border px-2 py-1">${esc(a.sectionType)}</td><td class="border px-2 py-1 font-semibold">${esc(statusLabel)}</td><td class="border px-2 py-1">${esc(cleaner)}</td><td class="border px-2 py-1">${esc(a.inspectedBy || '—')}</td><td class="border px-2 py-1">${esc(noteSummary || '—')}</td></tr>`;
+        }).join('');
+        return `<tr><th colspan="7" class="border bg-slate-200 px-2 py-1 text-left font-extrabold">${esc(group.label)}</th></tr>${rows || `<tr><td colspan="7" class="border px-2 py-1 text-slate-500 italic">No ${esc(group.label.toLocaleLowerCase())}.</td></tr>`}`;
+      }).join('');
       document.getElementById('printReport').innerHTML = `
         <div class="flex items-baseline justify-between border-b-2 border-slate-900 pb-2 mb-3"><div><h1 class="text-xl font-bold">Finial Ops — End of Day Report</h1><p class="text-xs text-slate-600">${esc(todayDateString())} · Generated by ${esc(getCurrentUser().name)}</p></div><div class="text-sm font-bold">MOD: ${esc(state.modName || '—')}</div></div>
         <table class="w-full border-collapse text-xs"><thead><tr class="bg-slate-50"><th class="border px-2 py-1 text-left">Room</th><th class="border px-2 py-1 text-left">Type</th><th class="border px-2 py-1 text-left">Section</th><th class="border px-2 py-1 text-left">Status</th><th class="border px-2 py-1 text-left">Cleaner</th><th class="border px-2 py-1 text-left">Inspector</th><th class="border px-2 py-1 text-left">Note / Tasks</th></tr></thead><tbody>
-          ${sorted.map(a => { const room = getRoom(a.roomId), cleaner = a.cleanedBy || (a.assignedTo ? getUser(a.assignedTo)?.name : '') || '—'; const statusLabel = a.status === 'LCO' && a.lcoTime ? `LCO (${a.lcoTime})` : (a.status || '—'); const taskSummary = (a.tasks && a.tasks.length) ? `Tasks: ${a.tasks.map(t => `${t.done ? '[x]' : '[ ]'} ${t.text}`).join('; ')}` : ''; const noteSummary = [a.rejected && a.rejectedReason ? `Rejected: ${a.rejectedReason}` : '', a.note || '', taskSummary].filter(Boolean).join(' | '); return `<tr><td class="border px-2 py-1 font-bold">${esc(room?.number || '')}</td><td class="border px-2 py-1">${esc(room?.type || '')}</td><td class="border px-2 py-1">${esc(a.sectionType)}</td><td class="border px-2 py-1 font-semibold">${esc(statusLabel)}</td><td class="border px-2 py-1">${esc(cleaner)}</td><td class="border px-2 py-1">${esc(a.inspectedBy || '—')}</td><td class="border px-2 py-1">${esc(noteSummary || '—')}</td></tr>`; }).join('')}
+          ${reportRows}
         </tbody></table>`;
       window.print();
     }
