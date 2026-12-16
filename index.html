@@ -111,13 +111,17 @@
         <p id="headerSubtitle" class="text-[11px] text-slate-300 truncate"></p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <button id="headerHubBtn" type="button" onclick="setTab('dashboard')" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Hub</button>
-        <button id="clearDayBtn" onclick="clearDay()" class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">Clear Day</button>
-        <button id="eodBtn" onclick="openEODReport()" class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">EOD Report</button>
-        <button type="button" onclick="lockBoard()" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">Lock</button>
+      <button id="headerHubBtn" type="button" onclick="setTab('dashboard')" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Hub</button>
+      <button type="button" onclick="lockBoard()" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">Lock</button>
+      </div>
+    </div>
+    <div id="headerToolsWrap" class="hidden max-w-3xl mx-auto px-3 pb-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-700/70 pt-2">
+      <button id="clearDayBtn" onclick="clearDay()" class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">Clear Day</button>
+      <button id="eodBtn" onclick="openEODReport()" class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">EOD Report</button>
+      <div id="userSwitcherWrap" class="hidden">
         <label for="userSwitcher" class="sr-only">Active User</label>
         <select id="userSwitcher" onchange="switchUser(this.value)"
-          class="bg-slate-800 text-white text-xs font-medium border border-slate-600 rounded-lg px-2 py-1.5 max-w-[130px] focus:outline-none focus:ring-2 focus:ring-sky-400"></select>
+          class="bg-slate-800 text-white text-xs font-medium border border-slate-600 rounded-lg px-2 py-1.5 max-w-[180px] focus:outline-none focus:ring-2 focus:ring-sky-400"></select>
       </div>
     </div>
     <div id="summaryBar" class="max-w-3xl mx-auto px-3 pb-2 flex items-center justify-between gap-2 text-[11px] overflow-x-auto"></div>
@@ -154,6 +158,7 @@
     const HOUSEKEEPING_OPS_ROLES = ['Cleaner', 'Inspector', 'Front Desk', 'Support', 'Superuser'];
     const HOUSEKEEPING_ASSIGNABLE_ROLES = ['Cleaner', 'Inspector', 'Front Desk', 'Superuser'];
     const MAINTENANCE_OPS_ROLES = ['Maintenance', 'Maint Supervisor', 'Front Desk', 'Superuser'];
+    const MAINTENANCE_ASSIGNABLE_ROLES = ['Maintenance', 'Maint Supervisor', 'Superuser'];
     const MAINTENANCE_ROLES = ['Maintenance', 'Maint Supervisor', 'Front Desk'];
     const FRONT_DESK_DISPATCH_ROLES = ['Front Desk', 'Superuser'];
     const SCHEDULE_DEPARTMENTS = [
@@ -299,6 +304,7 @@
     let maintPendingSearch = '';
     let maintCompletedSearch = '';
     let maintLocationFilterKey = null;
+    let maintLocationPanelMode = 'history';
     let toastTimer = null;
     let supabaseClient = null;
     let activeChannel = null;
@@ -384,7 +390,7 @@
     function mapRoomFromDb(r) {
       return {
         id: r.id, number: r.number || '', type: r.type || '', location: r.location || '',
-        priorityRoom: Boolean(r.priority_room),
+        priorityRoom: Boolean(r.priority_room), showerCurtain: Boolean(r.shower_curtain),
         updatedAt: r.updated_at || null, deletedAt: r.deleted_at || null
       };
     }
@@ -394,7 +400,7 @@
       const sectionType = r.section_type || 'Turnover';
       const rawStatus = r.status === 'OOO' ? (r.assigned_to ? 'DUE' : 'V/D') : r.status;
       const status = sectionType === 'Stayover' && rawStatus === 'DUE' ? null : rawStatus;
-      const isVI = status === 'V/I' || Boolean(r.inspector_completed);
+      const isVI = status === 'V/I' || (Boolean(r.inspector_completed) && status !== 'ARC');
       return {
         id: r.id, boardEpoch: Number(r.board_epoch) || 1, roomId: r.room_id,
         sectionType,
@@ -408,7 +414,7 @@
         lcoTime: r.lco_time || '', dndVerifiedAt: r.dnd_verified_at || null, nsVerifiedAt: r.ns_verified_at || null,
         note: r.note || '', cleanedBy: r.cleaned_by || '', inspectedBy: r.inspected_by || '',
         vcAt: r.vc_at || null, viAt: r.vi_at || null,
-        inspectorCompleted: isVI && (r.section_type || 'Turnover') === 'Turnover' ? true : Boolean(r.inspector_completed),
+        inspectorCompleted: (isVI || (status === 'ARC' && Boolean(r.inspector_completed))) && (r.section_type || 'Turnover') === 'Turnover',
         rejected: Boolean(r.rejected), rejectedReason: r.rejected_reason || '',
         tasks: Array.isArray(r.tasks) ? r.tasks : [],
         prevStatus: snap.prevStatus ?? null, prevVcAt: snap.prevVcAt ?? null, prevCleanedBy: snap.prevCleanedBy ?? '',
@@ -659,7 +665,7 @@
       const client = initSupabaseClient();
       if (!client) return;
       const canDelta = Boolean(state.lastRoomsSync) && !forceFull;
-      let query = client.from('rooms').select('id, number, type, location, priority_room, updated_at, deleted_at');
+      let query = client.from('rooms').select('id, number, type, location, priority_room, shower_curtain, updated_at, deleted_at');
       query = canDelta ? query.gt('updated_at', state.lastRoomsSync) : query.is('deleted_at', null);
 
       const { data, error } = await query;
@@ -1167,7 +1173,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       return state.users.filter(u => (HOUSEKEEPING_ASSIGNABLE_ROLES.includes(u.role) && u.active !== false) || (curId && u.id === curId));
     }
     function getMaintAssignableUsers(curId = null) {
-      return state.users.filter(u => (MAINTENANCE_OPS_ROLES.includes(u.role) && u.active !== false) || (curId && u.id === curId));
+      return state.users.filter(u => MAINTENANCE_ASSIGNABLE_ROLES.includes(u.role) && (u.active !== false || (curId && u.id === curId)));
     }
     function getCurrentUser() {
       const active = getActiveUsers();
@@ -1835,15 +1841,15 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!a || !isInspectorOrSuperuser()) return;
       if (!isCleanerMarkedDone(a)) { showToast('Room must be marked cleaned (V/C) first.'); return; }
       if (hasOpenRoomTasks(a)) { openCertifyTasksModal(assignmentId, 'INSPECT_COMPLETE'); return; }
-      completeTurnoverAsInspector(assignmentId);
+      completeTurnoverAsInspector(assignmentId, a.status === 'ARC');
     }
 
-    function completeTurnoverAsInspector(assignmentId) {
+    function completeTurnoverAsInspector(assignmentId, verifiedArc = false) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
       const user = getCurrentUser(), room = getRoom(a.roomId);
       snapshotBeforeChange(a);
-      a.status = 'V/I'; a.rolledFromStatus = ''; a.lcoTime = ''; a.dndVerifiedAt = null; a.nsVerifiedAt = null;
+      a.status = verifiedArc ? 'ARC' : 'V/I'; a.rolledFromStatus = ''; a.lcoTime = ''; a.dndVerifiedAt = null; a.nsVerifiedAt = null;
       a.priority = false; a.vip = false; a.deepClean = false; a.fullClean = false;
       a.inspectorCompleted = true; a.inspectedBy = user.name; a.viAt = nowTime();
       a.rejected = false; a.rejectedReason = '';
@@ -1855,7 +1861,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         inspector_completed: true, inspected_by: a.inspectedBy, vi_at: a.viAt,
         rejected: false, rejected_reason: '', cleaned_by: a.cleanedBy, prev_snapshot: buildPrevSnapshotPayload(a)
       });
-      render(); showToast(`Room ${room?.number || ''} marked V/I by ${user.name}.`);
+      render(); showToast(verifiedArc ? `Room ${room?.number || ''} verified ARC by ${user.name}.` : `Room ${room?.number || ''} marked V/I by ${user.name}.`);
     }
 
     function attemptCompleteRoom(assignmentId, targetStatus) {
@@ -2193,7 +2199,10 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!a) return;
       (a.tasks || []).forEach(t => { t.done = true; });
       closeModal(); patchAssignmentRow(a, { tasks: a.tasks });
-      if (targetAction === 'INSPECT_COMPLETE') completeTurnoverAsInspector(assignmentId);
+      if (targetAction === 'INSPECT_COMPLETE') {
+        const a = state.assignments.find(item => item.id === assignmentId);
+        completeTurnoverAsInspector(assignmentId, a?.status === 'ARC');
+      }
       else if (targetAction === 'O/C') openStayoverCompleteModal(assignmentId);
       else applyDirectStatus(assignmentId, targetAction);
     }
@@ -2497,6 +2506,10 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
             <input id="masterRoomPriority" type="checkbox" ${existing?.priorityRoom ? 'checked' : ''} class="w-4 h-4 rounded" />
             <span>Priority (Automatically rush/priority whenever this room is a Turnover)</span>
           </label>
+          <label class="flex items-center gap-2 pt-1 text-xs font-bold text-slate-800 cursor-pointer">
+            <input id="masterRoomShowerCurtain" type="checkbox" ${existing?.showerCurtain ? 'checked' : ''} class="w-4 h-4 rounded" />
+            <span>Has Shower Curtain</span>
+          </label>
         </div>
         <div class="flex gap-2 pt-3 border-t">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
@@ -2512,23 +2525,24 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const type = document.getElementById('masterRoomType')?.value.trim();
       const location = document.getElementById('masterRoomLocation')?.value.trim() || '';
       const priorityRoom = Boolean(document.getElementById('masterRoomPriority')?.checked);
+      const showerCurtain = Boolean(document.getElementById('masterRoomShowerCurtain')?.checked);
       if (!number || !type) { alert('Please fill in Room Number and Room Type.'); return; }
 
       if (existingId) {
         const r = getRoom(existingId);
         if (client) {
-          const { data, error } = await client.from('rooms').update({ number, type, location, priority_room: priorityRoom }).eq('id', existingId).select('updated_at').single();
+          const { data, error } = await client.from('rooms').update({ number, type, location, priority_room: priorityRoom, shower_curtain: showerCurtain }).eq('id', existingId).select('updated_at').single();
           if (error) { showToast('Failed to update room'); return; }
           if (data?.updated_at) state.lastRoomsSync = maxIsoTimestamp(state.lastRoomsSync, data.updated_at);
         }
-        if (r) { r.number = number; r.type = type; r.location = location; r.priorityRoom = priorityRoom; }
+        if (r) { r.number = number; r.type = type; r.location = location; r.priorityRoom = priorityRoom; r.showerCurtain = showerCurtain; }
         if (priorityRoom) {
           const toBump = state.assignments.filter(a => a.roomId === existingId && a.sectionType === 'Turnover' && !a.deepClean && !a.priority);
           toBump.forEach(a => { a.priority = true; });
           if (client && toBump.length) await client.from('assignments').update({ priority: true }).in('id', toBump.map(a => a.id));
         }
       } else {
-        const newRoom = { id: uid('r'), number, type, location, priority_room: priorityRoom };
+        const newRoom = { id: uid('r'), number, type, location, priority_room: priorityRoom, shower_curtain: showerCurtain };
         if (client) {
           const { data, error } = await client.from('rooms').insert(newRoom).select('updated_at').single();
           if (error) { showToast('Failed to add room'); return; }
@@ -2810,7 +2824,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     function getOrderRibbonClass(status) {
       if (status === 'Ordered') return 'bg-yellow-200 border-yellow-400';
-      if (status === 'Delayed' || status === 'Back-Order' || status === 'Not Arrived') return 'bg-red-200 border-red-400';
+      if (status === 'Not Arrived') return 'flash-red border-red-400';
+      if (status === 'Delayed' || status === 'Back-Order') return 'bg-red-200 border-red-400';
       if (status === 'Received') return 'bg-green-200 border-green-400';
       if (status === 'Wishlist') return 'bg-purple-200 border-purple-400';
       return 'bg-white border-slate-200';
@@ -3355,6 +3370,29 @@ function getMaintLocationKey(ticket) {
 
     function isMaintTicketUrgent(t) { return Boolean(t && (t.isUrgent || t.priority === 'Urgent')); }
     function isMaintTicketPaused(t) { return Boolean(t && t.status === 'Paused'); }
+    function isMaintTicketDueToday(t) { return Boolean(t?.dueDate && t.dueDate === getLocalYmd()); }
+
+    function compareMaintPendingTickets(a, b) {
+      const priority = t => isMaintTicketUrgent(t) ? 0 : isMaintTicketDueToday(t) ? 1 : isMaintTicketPaused(t) ? 2 : 3;
+      return priority(a) - priority(b) || Number(a.ticketNumber || 0) - Number(b.ticketNumber || 0);
+    }
+
+    function renderMaintLocationRibbon(group, mode, urgentCount = 0) {
+      const loc = getMaintLocationDisplay(group.sample);
+      return `
+        <button type="button" data-location-key="${esc(group.key)}" onclick="openMaintLocationPanel(this.dataset.locationKey, '${mode}')"
+          class="w-full flex items-center justify-between gap-3 bg-white hover:bg-sky-50 border border-slate-200 rounded-xl px-3 py-3 text-left shadow-xs">
+          <span class="min-w-0">
+            <span class="block font-extrabold text-sm text-slate-900">${esc(loc.primary)}</span>
+            <span class="block text-[11px] text-slate-500 truncate">${esc(loc.secondary)}</span>
+          </span>
+          <span class="flex items-center gap-1.5 shrink-0">
+            ${urgentCount ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">${urgentCount} URGENT</span>` : ''}
+            <span class="min-w-7 px-2 py-1 rounded-full bg-slate-900 text-white text-xs font-extrabold text-center">${group.tickets.length}</span>
+            <span class="text-slate-400 text-xs font-bold">›</span>
+          </span>
+        </button>`;
+    }
 
     function openCreateMaintTicketModal(prefillRoomId = null, prefillAssignmentId = null) {
       const user = getCurrentUser();
@@ -3675,7 +3713,11 @@ function getMaintLocationKey(ticket) {
       showToast('Ticket deleted.');
     }
 
-    function openMaintLocationPanel(locationKey) { maintLocationFilterKey = locationKey; renderMaintLocationOverlay(); }
+    function openMaintLocationPanel(locationKey, mode = 'history') {
+      maintLocationFilterKey = locationKey;
+      maintLocationPanelMode = mode;
+      renderMaintLocationOverlay();
+    }
     function closeMaintLocationPanel() {
       maintLocationFilterKey = null;
       const overlay = document.getElementById('maintLocationOverlay');
@@ -3699,7 +3741,8 @@ function getMaintLocationKey(ticket) {
       let cardTone = 'bg-white border-slate-200';
       if (isComp) cardTone = 'bg-emerald-50/60 border-emerald-200';
       else if (urgent) cardTone = 'flash-red border-red-400';
-      else if (paused) cardTone = 'bg-amber-50 border-amber-300';
+      else if (paused) cardTone = 'bg-blue-200 border-blue-400';
+      const dueToday = !isComp && isMaintTicketDueToday(t);
 
       return `
         <div class="border rounded-xl p-3 shadow-xs space-y-2 transition ${cardTone}">
@@ -3710,7 +3753,8 @@ function getMaintLocationKey(ticket) {
                 <span class="text-[11px] text-slate-500 truncate">${esc(loc.secondary)}</span>
                 ${t.ticketNumber ? `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono font-bold">#${t.ticketNumber}</span>` : ''}
                 ${urgent ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold uppercase">URGENT</span>` : ''}
-                ${paused ? `<span class="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">PAUSED${t.pausedBy ? ` · ${esc(t.pausedBy)}` : ''}</span>` : ''}
+                ${dueToday ? `<span class="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">DUE TODAY</span>` : ''}
+                ${paused ? `<span class="px-2 py-0.5 rounded-full bg-blue-700 text-white text-[10px] font-extrabold uppercase">PAUSED${t.pausedBy ? ` · ${esc(t.pausedBy)}` : ''}</span>` : ''}
                 ${isComp ? `<span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-extrabold uppercase">Completed</span>` : ''}
               </div>
               <div class="font-bold text-xs text-slate-900">${esc(t.title)}</div>
@@ -3752,7 +3796,7 @@ function getMaintLocationKey(ticket) {
                 ${!isComp ? `
                   <button type="button" onclick="toggleMaintUrgent('${t.id}')"
                     class="px-2.5 py-1.5 rounded-lg text-xs font-bold border ${urgent ? 'bg-red-600 text-white border-red-700' : 'bg-white hover:bg-red-50 text-red-700 border-red-300'}">${urgent ? 'Unmark Urgent' : 'Mark Urgent'}</button>
-                  ${canPause ? `<button type="button" onclick="togglePauseMaintTicket('${t.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold border ${paused ? 'bg-amber-500 text-white border-amber-600' : 'bg-white hover:bg-amber-50 text-amber-800 border-amber-300'}">${paused ? 'Resume Ticket' : 'Pause Ticket'}</button>` : ''}
+                  ${canPause ? `<button type="button" onclick="togglePauseMaintTicket('${t.id}')" class="px-2.5 py-1.5 rounded-lg text-xs font-bold border ${paused ? 'bg-blue-700 text-white border-blue-800' : 'bg-white hover:bg-blue-50 text-blue-800 border-blue-300'}">${paused ? 'Resume Ticket' : 'Pause Ticket'}</button>` : ''}
                   ${allowComplete ? `<button type="button" onclick="openCompleteMaintTicketModal('${t.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Ticket</button>` : ''}
                 ` : ''}
                 ${allowReopen ? `<button type="button" onclick="reopenMaintTicket('${t.id}')" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-white text-xs font-extrabold">Reopen Ticket</button>` : ''}
@@ -3773,27 +3817,30 @@ function getMaintLocationKey(ticket) {
       const allTickets = getAllKnownMaintTickets().filter(t => getMaintLocationKey(t) === maintLocationFilterKey);
       const sample = allTickets[0];
       const loc = sample ? getMaintLocationDisplay(sample) : { primary: 'Location', secondary: '' };
-      const pendingList = allTickets.filter(t => t.status !== 'Completed');
-      const completedList = allTickets.filter(t => t.status === 'Completed');
+      const pendingList = allTickets.filter(t => t.status !== 'Completed').sort(compareMaintPendingTickets);
+      const completedList = allTickets.filter(t => t.status === 'Completed')
+        .sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
+      const showPending = maintLocationPanelMode === 'history' || maintLocationPanelMode === 'pending';
+      const showCompleted = maintLocationPanelMode === 'history' || maintLocationPanelMode === 'completed';
 
       overlay.innerHTML = `
         <div class="max-w-3xl mx-auto px-3 py-4 space-y-4">
           <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs flex items-center justify-between gap-2">
             <div>
-              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Location Ticket History</div>
+              <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">${maintLocationPanelMode === 'pending' ? 'Pending Tickets' : maintLocationPanelMode === 'completed' ? 'Completed Tickets' : 'Location Ticket History'}</div>
               <h2 class="text-lg font-extrabold text-slate-900">${esc(loc.primary)}</h2>
               <p class="text-xs text-slate-500">${esc(loc.secondary)}</p>
             </div>
             <button type="button" onclick="closeMaintLocationPanel()" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">Close</button>
           </div>
-          <div class="space-y-2">
+          ${showPending ? `<div class="space-y-2">
             <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-600 px-1">Open / Pending (${pendingList.length})</h3>
             ${pendingList.length ? pendingList.map(t => renderMaintTicketCard(t, { allowComplete: true, allowReopen: false })).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No open tickets for this location.</div>`}
-          </div>
-          <div class="space-y-2">
+          </div>` : ''}
+          ${showCompleted ? `<div class="space-y-2">
             <h3 class="text-xs font-extrabold uppercase tracking-wider text-emerald-700 px-1">Completed (${completedList.length})</h3>
             ${completedList.length ? completedList.map(t => renderMaintTicketCard(t, { allowComplete: false, allowReopen: true })).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed tickets for this location.</div>`}
-          </div>
+          </div>` : ''}
         </div>
       `;
       overlay.classList.remove('hidden');
@@ -3855,7 +3902,8 @@ function getMaintLocationKey(ticket) {
           if (!groupsMap.has(key)) groupsMap.set(key, { key, sample: t, tickets: [] });
           groupsMap.get(key).tickets.push(t);
         });
-        const groups = Array.from(groupsMap.values());
+        const groups = Array.from(groupsMap.values()).sort((a, b) =>
+          getMaintLocationDisplay(a.sample).primary.localeCompare(getMaintLocationDisplay(b.sample).primary, undefined, { numeric: true, sensitivity: 'base' }));
         return `
           <div class="space-y-3">
             <div class="flex items-center justify-between gap-2">
@@ -3863,21 +3911,7 @@ function getMaintLocationKey(ticket) {
               <button type="button" onclick="openCreateMaintTicketModal()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs">+ New Ticket</button>
             </div>
             <input type="search" value="${esc(maintPendingSearch)}" oninput="maintPendingSearch = this.value; render();" placeholder="Filter by room, location, or issue..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
-            ${groups.length ? groups.map(g => {
-              const loc = getMaintLocationDisplay(g.sample), urgentCount = g.tickets.filter(isMaintTicketUrgent).length;
-              return `
-                <div class="bg-white border border-slate-200 rounded-2xl p-3 shadow-xs space-y-2">
-                  <div class="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <span class="font-extrabold text-sm text-slate-900">${esc(loc.primary)}</span>
-                      <span class="text-[11px] text-slate-500 truncate">${esc(loc.secondary)}</span>
-                      ${urgentCount ? `<span class="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">${urgentCount} URGENT</span>` : ''}
-                    </div>
-                    <button type="button" onclick="openMaintLocationPanel('${esc(g.key)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold shrink-0">History</button>
-                  </div>
-                  <div class="space-y-2">${g.tickets.map(t => renderMaintTicketCard(t, { allowComplete: true, allowReopen: false })).join('')}</div>
-                </div>`;
-            }).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No pending maintenance tickets found.</div>`}
+            ${groups.length ? `<div class="space-y-2">${groups.map(g => renderMaintLocationRibbon(g, 'pending', g.tickets.filter(isMaintTicketUrgent).length)).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No pending maintenance tickets found.</div>`}
           </div>`;
       }
 
@@ -3891,6 +3925,14 @@ function getMaintLocationKey(ticket) {
             return [loc.primary, loc.secondary, t.title, t.completionNote, t.completedBy].some(v => String(v || '').toLowerCase().includes(q));
           })
           .sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
+        const completedGroupsMap = new Map();
+        compList.forEach(t => {
+          const key = getMaintLocationKey(t);
+          if (!completedGroupsMap.has(key)) completedGroupsMap.set(key, { key, sample: t, tickets: [] });
+          completedGroupsMap.get(key).tickets.push(t);
+        });
+        const completedGroups = Array.from(completedGroupsMap.values()).sort((a, b) =>
+          getMaintLocationDisplay(a.sample).primary.localeCompare(getMaintLocationDisplay(b.sample).primary, undefined, { numeric: true, sensitivity: 'base' }));
         return `
           <div class="space-y-3">
             <div class="flex items-center justify-between gap-2">
@@ -3898,7 +3940,7 @@ function getMaintLocationKey(ticket) {
               <button type="button" onclick="openCreateMaintTicketModal()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs">+ New Ticket</button>
             </div>
             <input type="search" value="${esc(maintCompletedSearch)}" oninput="maintCompletedSearch = this.value; render();" placeholder="Search completed room, issue, or technician..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
-            ${compList.length ? compList.map(t => renderMaintTicketCard(t, { allowComplete: false, allowReopen: true })).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No completed maintenance tickets yet.</div>`}
+            ${completedGroups.length ? `<div class="space-y-2">${completedGroups.map(g => renderMaintLocationRibbon(g, 'completed')).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No completed maintenance tickets yet.</div>`}
             ${state.maintCompletedHasMore ? `<button type="button" onclick="syncMaintCompletedTickets(true).then(() => render())" class="w-full py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700">Load Older Completed Tickets</button>` : ''}
           </div>`;
       }
@@ -3906,9 +3948,12 @@ function getMaintLocationKey(ticket) {
     }
 
     function renderHeader() {
-      const user = getCurrentUser(), switcher = document.getElementById('userSwitcher'), activeUsers = getActiveUsers();
+      const user = getCurrentUser(), switcher = document.getElementById('userSwitcher'), switcherWrap = document.getElementById('userSwitcherWrap'), activeUsers = getActiveUsers();
+      const toolsWrap = document.getElementById('headerToolsWrap');
+      if (toolsWrap) toolsWrap.classList.toggle('hidden', !(isSuperuser(user) || (canManageBoardAssignments(user) && ((canUseHousekeepingOps(user) && state.workspaceMode === 'housekeeping') || (state.workspaceMode === 'front_desk' && state.activeTab === 'fd_hk')))));
+      if (switcherWrap) switcherWrap.classList.toggle('hidden', !isSuperuser(user));
       if (switcher) {
-        switcher.innerHTML = activeUsers.map(u => `<option value="${u.id}" ${u.id === user.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.role)})</option>`).join('');
+        switcher.innerHTML = isSuperuser(user) ? activeUsers.map(u => `<option value="${u.id}" ${u.id === user.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.role)})</option>`).join('') : '';
         switcher.value = user.id;
       }
       const sub = document.getElementById('headerSubtitle');
@@ -4129,14 +4174,15 @@ function getMaintLocationKey(ticket) {
       const displayStatus = !isTurn && a.status === 'DUE' ? 'O/D' : (a.status || (isTurn ? 'V/D' : 'O/D'));
       if (a.rejected) return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: 'REJECTED' };
       if (a.ooo || a.status === 'OOO') return { lineClass: 'bg-zinc-100 border-zinc-400', badgeClass: 'bg-zinc-800 text-white', badgeText: 'OOO' };
-      if (isTurn && (a.status === 'V/I' || a.inspectorCompleted)) return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'V/I' };
+      if (isTurn && a.status === 'ARC' && a.inspectorCompleted) return { lineClass: 'bg-blue-200 border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'Verified ARC' };
+      if (isTurn && (a.status === 'V/I' || (a.inspectorCompleted && a.status !== 'ARC'))) return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'V/I' };
       if (isTurn && a.status === 'Rolled') return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED' };
       if (isTurn && a.status === 'LCO') return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: a.lcoTime ? `LCO ${a.lcoTime}` : 'LCO' };
       if (!isTurn && a.status === 'N/S') return { lineClass: 'bg-red-100 border-red-300', badgeClass: 'bg-red-600 text-white', badgeText: 'N/S' };
       if (!isTurn && a.status === 'DND' && a.dndVerifiedAt) return { lineClass: 'bg-red-100 border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: `DND VERIFIED ${a.dndVerifiedAt}` };
       if (!isTurn && a.status === 'O/C') return { lineClass: 'bg-emerald-50 border-emerald-300', badgeClass: 'bg-emerald-600 text-white', badgeText: 'O/C' };
       if (isTurn && isAwaitingInspection(a)) {
-        if (a.status === 'ARC') return { lineClass: 'flash-light-blue border-blue-400', badgeClass: 'bg-violet-600 text-white', badgeText: 'ARC' };
+        if (a.status === 'ARC') return { lineClass: 'flash-light-blue border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'ARC' };
         return { lineClass: 'flash-light-green border-green-400', badgeClass: 'bg-emerald-600 text-white', badgeText: a.status };
       }
       if (isTurn && isTurnoverOrangeHighlight(a)) return { lineClass: 'bg-orange-100 border-orange-400', badgeClass: 'bg-orange-600 text-white', badgeText: a.status || 'DUE' };
@@ -4174,11 +4220,12 @@ function getMaintLocationKey(ticket) {
                 <div class="flex items-baseline gap-1.5">
                   <span class="font-extrabold text-sm text-slate-900">${esc(room.number)}</span>
                   <span class="text-[11px] text-slate-600 truncate max-w-[130px]">${esc(room.type)}</span>
+                  ${room.showerCurtain ? `<span class="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-black text-[10px] font-extrabold whitespace-nowrap">Shower Curtain</span>` : ''}
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${style.badgeClass}">${esc(style.badgeText)}</span>
               </div>
               <div class="flex items-center flex-wrap gap-1.5 min-w-0 pt-0.5">
-                ${tags.map(tg => `<span class="px-1.5 py-0.5 rounded bg-white/85 border border-slate-300 text-slate-800 text-[10px] font-bold">${esc(tg)}</span>`).join('')}
+                ${tags.map(tg => `<span class="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-black text-[10px] font-extrabold">${esc(tg)}</span>`).join('')}
                 ${totalTasksCount ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${openTasksCount ? 'bg-amber-200 text-amber-950' : 'bg-emerald-200 text-emerald-950'}">${openTasksCount ? `${openTasksCount} task${openTasksCount > 1 ? 's' : ''}` : `${totalTasksCount}/${totalTasksCount} done`}</span>` : ''}
                 ${noteText ? `<span class="text-[11px] font-semibold truncate max-w-[170px] ${a.rejected ? 'text-red-800' : 'text-slate-700'}">· ${esc(noteText)}</span>` : ''}
               </div>
@@ -4263,7 +4310,7 @@ function getMaintLocationKey(ticket) {
             ${!stayoverLockedForSupport && !cleanerViewingCompleted && !isFD ? `<button type="button" onclick="openNoteModal('${a.id}')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold border border-slate-300">${a.note ? 'Edit Note' : 'Add Note'}</button>` : ''}
             ${canManage ? `<button type="button" onclick="openCreateMaintTicketModal('${a.roomId}', '${a.id}')" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold border border-amber-300">Maint Ticket</button>` : ''}
             ${needsCleanStepFirst || canCompleteTurnoverAsCleanerOrSupport ? `<button type="button" onclick="attemptCompleteRoom('${a.id}', 'V/C')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Room (V/C)</button>` : ''}
-            ${canCompleteTurnoverAsInspector ? `<button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Turnover (V/I)</button>` : ''}
+            ${canCompleteTurnoverAsInspector ? `<button type="button" onclick="handleInspectorCompleteTurnover('${a.id}')" class="px-3 py-1.5 rounded-lg ${a.status === 'ARC' ? 'bg-blue-700 hover:bg-blue-600' : 'bg-emerald-600 hover:bg-emerald-500'} text-white text-xs font-extrabold">${a.status === 'ARC' ? 'Verify ARC' : 'Complete Inspection (V/I)'}</button>` : ''}
             ${showStayoverVerifyDND ? `<button type="button" onclick="verifyStayoverDND('${a.id}')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold">Verify DND</button>` : ''}
             ${showStayoverCompleteOC ? `<button type="button" onclick="attemptCompleteRoom('${a.id}', 'O/C')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete (O/C)</button>` : ''}
             ${canReject ? `<button type="button" onclick="openRejectModal('${a.id}')" class="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-extrabold">Reject</button>` : ''}
@@ -4397,7 +4444,7 @@ function getMaintLocationKey(ticket) {
           <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs space-y-2.5">
             <div class="flex items-center justify-between"><div><h3 class="text-sm font-extrabold text-slate-900">Master Room Roster (${sortedRooms.length})</h3><p class="text-[11px] text-slate-500">Rooms added here appear in the Assign Room dropdown.</p></div><button type="button" onclick="openMasterRoomModal()" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold">+ Add Room</button></div>
             <div class="space-y-1.5">
-              ${sortedRooms.length ? sortedRooms.map(r => `<div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs"><div class="min-w-0"><span class="font-extrabold text-slate-900">${esc(r.number)}</span><span class="text-slate-600 ml-1.5">${esc(r.type)}</span>${r.location ? `<span class="text-slate-500 ml-1.5">· ${esc(r.location)}</span>` : ''}${r.priorityRoom ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">★ Priority</span>` : ''}</div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openMasterRoomModal('${r.id}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold">Edit</button><button type="button" onclick="deleteMasterRoom('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold">Delete</button></div></div>`).join('') : `<div class="text-center text-xs text-slate-400 py-4 border border-dashed border-slate-200 rounded-xl">No rooms in Master Room Roster yet.</div>`}
+              ${sortedRooms.length ? sortedRooms.map(r => `<div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs"><div class="min-w-0"><span class="font-extrabold text-slate-900">${esc(r.number)}</span><span class="text-slate-600 ml-1.5">${esc(r.type)}</span>${r.showerCurtain ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-white border border-slate-300 text-black text-[10px] font-extrabold">Shower Curtain</span>` : ''}${r.location ? `<span class="text-slate-500 ml-1.5">· ${esc(r.location)}</span>` : ''}${r.priorityRoom ? `<span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">★ Priority</span>` : ''}</div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openMasterRoomModal('${r.id}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold">Edit</button><button type="button" onclick="deleteMasterRoom('${r.id}')" class="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold">Delete</button></div></div>`).join('') : `<div class="text-center text-xs text-slate-400 py-4 border border-dashed border-slate-200 rounded-xl">No rooms in Master Room Roster yet.</div>`}
             </div>
           </div>
         </div>`;
