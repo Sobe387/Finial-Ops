@@ -2184,7 +2184,11 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const nextRole = STAFF_ROLES.includes(role) ? role : 'Cleaner';
         if (client) {
           const { data, error } = await client.from('staff').update({ name, role: nextRole, pin, active }).eq('id', existingId).select('updated_at').single();
-          if (error) { showToast('Failed to update staff member'); return; }
+          if (error) {
+            console.error('Failed to update staff member:', error);
+            showToast(`Failed to update staff member: ${error.message || error.code || 'Database request failed.'}`);
+            return;
+          }
           if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
         }
         target.name = name; target.role = nextRole; target.pin = pin; target.active = active;
@@ -2197,7 +2201,11 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const newStaff = { id: uid('u'), name, role: STAFF_ROLES.includes(role) ? role : 'Cleaner', pin, active };
         if (client) {
           const { data, error } = await client.from('staff').insert(newStaff).select('updated_at').single();
-          if (error) { showToast('Failed to add staff member'); return; }
+          if (error) {
+            console.error('Failed to add staff member:', error);
+            showToast(`Failed to add staff member: ${error.message || error.code || 'Database request failed.'}`);
+            return;
+          }
           if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
         }
         state.users.push(mapStaffFromDb(newStaff));
