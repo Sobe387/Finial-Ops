@@ -4595,6 +4595,8 @@ function getMaintLocationKey(ticket) {
       const compIdx = state.maintCompletedTickets.findIndex(t => t.id === ticketId);
       const existing = idx >= 0 ? state.maintOpenTickets[idx] : (compIdx >= 0 ? state.maintCompletedTickets[compIdx] : null);
       if (!existing) return;
+      const wasInOpenTickets = idx >= 0;
+      const wasInCompletedTickets = compIdx >= 0;
 
       const optimistic = {
         ...existing,
@@ -4637,7 +4639,21 @@ function getMaintLocationKey(ticket) {
       const client = initSupabaseClient();
       if (client) {
         const { data, error } = await client.from('maintenance_tickets').update(fields).eq('id', ticketId).select('updated_at').maybeSingle();
-        if (error) { syncStatus = 'error'; updateSyncIndicator(); showToast('Failed to update maintenance ticket'); return; }
+        if (error) {
+          const optimisticStillPresent = state.maintOpenTickets.some(t => t.id === ticketId && t === optimistic)
+            || state.maintCompletedTickets.some(t => t.id === ticketId && t === optimistic);
+          if (optimisticStillPresent) {
+            const restoreOpen = new Map(state.maintOpenTickets.filter(t => t.id !== ticketId).map(t => [t.id, t]));
+            const restoreCompleted = new Map(state.maintCompletedTickets.filter(t => t.id !== ticketId).map(t => [t.id, t]));
+            if (wasInOpenTickets) restoreOpen.set(ticketId, existing);
+            if (wasInCompletedTickets) restoreCompleted.set(ticketId, existing);
+            state.maintOpenTickets = Array.from(restoreOpen.values());
+            state.maintCompletedTickets = Array.from(restoreCompleted.values());
+            persistLocal(); render();
+          }
+          syncStatus = 'error'; updateSyncIndicator(); showToast('Ticket not saved; the local change was reverted.');
+          return;
+        }
         if (data?.updated_at) {
           optimistic.updatedAt = data.updated_at;
           if (openMap.has(ticketId)) openMap.set(ticketId, optimistic);
@@ -4822,7 +4838,7 @@ function getMaintLocationKey(ticket) {
         return;
       }
       if (isMaintTicketPaused(t)) patchMaintTicket(ticketId, { status: 'Pending', paused_by: '', paused_at: null }, 'Ticket resumed.');
-      else patchMaintTicket(ticketId, { status: 'Paused', paused_by: user?.name || 'Supervisor', paused_at: nowTime() }, 'Ticket paused.');
+      else patchMaintTicket(ticketId, { status: 'Paused', paused_by: user?.name || 'Supervisor', paused_at: new Date().toISOString() }, 'Ticket paused.');
     }
 
     function openCompleteMaintTicketModal(ticketId) {
