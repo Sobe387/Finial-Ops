@@ -387,6 +387,8 @@
     }
 
     let state = loadState();
+    let scheduleEditMode = false;
+    let scheduleEditSnapshot = null;
     let isLocked = true;
     let lockHasPins = true;
     let expandedIds = new Set();
@@ -1563,6 +1565,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     function handleOpenEvents() { setTab('events'); }
 
     function handleOpenSchedule() {
+      scheduleEditMode = false;
+      scheduleEditSnapshot = null;
       state.workspaceMode = 'schedule'; state.activeTab = 'schedule';
       expandedIds.clear(); maintLocationFilterKey = null;
       persistLocal(); render(); syncActiveViewAndSubscription();
@@ -3958,6 +3962,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     async function syncScheduleWeeksOnDemand() {
+      if (scheduleEditMode) return;
       const client = initSupabaseClient();
       if (!client) {
         if (!state.scheduleWeeks.length) {
@@ -4019,8 +4024,31 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       render();
     }
 
+    function startScheduleEdit() {
+      if (!isSuperuser()) { showToast('Only Superuser can edit schedules.'); return; }
+      scheduleEditSnapshot = {
+        scheduleWeeks: JSON.parse(JSON.stringify(state.scheduleWeeks)),
+        activeScheduleId: state.activeScheduleId
+      };
+      scheduleEditMode = true;
+      render();
+    }
+
+    function cancelScheduleEdit() {
+      if (!isSuperuser() || !scheduleEditMode) return;
+      if (scheduleEditSnapshot) {
+        state.scheduleWeeks = scheduleEditSnapshot.scheduleWeeks;
+        state.activeScheduleId = scheduleEditSnapshot.activeScheduleId;
+      }
+      scheduleEditSnapshot = null;
+      scheduleEditMode = false;
+      persistLocal();
+      render();
+      showToast('Unsaved schedule changes discarded. Nothing was sent.');
+    }
+
     function updateScheduleWeekStartDate(nextDateStr) {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       if (!week) return;
       week.weekStartDate = String(nextDateStr || '').trim() || week.weekStartDate;
@@ -4028,7 +4056,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     function updateScheduleDailyStat(dayKey, field, rawVal) {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       if (!week || !week.dailyStats?.[dayKey]) return;
       if (field === 'inHouseOverride') {
@@ -4042,7 +4070,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     function addScheduleEmployeeRow() {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       if (!week) return;
       const deptKey = state.activeScheduleDept;
@@ -4055,7 +4083,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     function removeScheduleEmployeeRow(rowId) {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       if (!week) return;
       const deptKey = state.activeScheduleDept;
@@ -4064,20 +4092,62 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       render();
     }
 
+    function clearScheduleFieldsForCurrentDepartment() {
+      if (!isSuperuser() || !scheduleEditMode) { showToast('Enter Edit Schedule mode before clearing schedule fields.'); return; }
+      const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
+      if (!week) { showToast('No schedule is available to clear.'); return; }
+      const deptMeta = SCHEDULE_DEPARTMENTS.find(dept => dept.key === state.activeScheduleDept) || SCHEDULE_DEPARTMENTS[0];
+      if (!confirm(`Clear all ${deptMeta.label} shifts and occupancy fields for the week of ${week.weekStartDate}? Employee names will be kept. You must save to send these changes.`)) return;
+
+      const rows = week.departments?.[deptMeta.key] || [];
+      rows.forEach(row => SCHEDULE_DAYS.forEach(day => {
+        if (row.days?.[day]) row.days[day].shift = '';
+      }));
+      SCHEDULE_DAYS.forEach(day => {
+        const stats = week.dailyStats?.[day];
+        if (!stats) return;
+        stats.arrivals = 0;
+        stats.departures = 0;
+        stats.stayovers = 0;
+        stats.inHouseOverride = null;
+      });
+
+      persistLocal();
+      render();
+      showToast(`Cleared ${deptMeta.label} shifts and occupancy for ${week.weekStartDate}. Employee names kept; save to send changes.`);
+    }
+
     function updateScheduleEmployeeName(rowId, val) {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       const row = week?.departments?.[state.activeScheduleDept]?.find(r => r.id === rowId);
       if (!row) return;
-      row.name = val;
+      row.name = String(val || '').toUpperCase();
     }
 
     function updateScheduleShiftCell(rowId, dayKey, val) {
-      if (!isSuperuser()) return;
+      if (!isSuperuser() || !scheduleEditMode) return;
       const week = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       const row = week?.departments?.[state.activeScheduleDept]?.find(r => r.id === rowId);
       if (!row || !row.days?.[dayKey]) return;
-      row.days[dayKey].shift = val;
+      row.days[dayKey].shift = String(val || '').toUpperCase();
+    }
+
+    function getScheduleShiftCellBackground(shift) {
+      const value = String(shift || '').trim().toUpperCase();
+      if (value === 'OFF') return '#fee2e2';
+      if (value === 'ON CALL') return '#f3e8ff';
+      if (value === 'PTO') return '#dbeafe';
+      if (!value) return '#fef9c3';
+      return '';
+    }
+
+    function handleScheduleShiftInput(input, rowId, dayKey) {
+      input.value = input.value.toUpperCase();
+      updateScheduleShiftCell(rowId, dayKey, input.value);
+      const background = getScheduleShiftCellBackground(input.value);
+      input.style.backgroundColor = background;
+      if (input.parentElement) input.parentElement.style.backgroundColor = background;
     }
 
     function commitScheduleDraftToLocal() {
@@ -4085,7 +4155,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     async function saveCurrentScheduleWeek() {
-      if (!isSuperuser()) { showToast('Only Superuser can save schedules.'); return; }
+      if (!isSuperuser() || !scheduleEditMode) { showToast('Enter Edit Schedule mode before saving.'); return; }
       const rawWeek = state.scheduleWeeks.find(w => w.id === state.activeScheduleId);
       if (!rawWeek) return;
       const normWeek = normalizeScheduleWeek(rawWeek);
@@ -4118,12 +4188,16 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
 
       persistLocal();
+      scheduleEditMode = false;
+      scheduleEditSnapshot = null;
       render();
-      showToast(`Schedule saved (${normWeek.weekStartDate}).`);
+      showToast(client
+        ? `Schedule saved (${normWeek.weekStartDate}).`
+        : `Schedule saved on this device only (${normWeek.weekStartDate}); Supabase is unavailable.`);
     }
 
-    async function createNextWeekSchedule() {
-      if (!isSuperuser()) { showToast('Only Superuser can create a new schedule.'); return; }
+    function createNextWeekSchedule() {
+      if (!isSuperuser() || !scheduleEditMode) { showToast('Enter Edit Schedule mode before creating a schedule.'); return; }
       const current = getActiveScheduleWeek();
       const parsedStart = current?.weekStartDate ? new Date(current.weekStartDate) : getCurrentOrUpcomingSundayDate();
       const baseStart = Number.isNaN(parsedStart.getTime()) ? getCurrentOrUpcomingSundayDate() : parsedStart;
@@ -4153,36 +4227,11 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         departments: clonedDepts
       });
 
-      const client = initSupabaseClient();
-      if (client) {
-        const { data, error } = await client
-          .from('schedule_weeks')
-          .insert({
-            id: nextWeek.id,
-            week_start_date: nextWeek.weekStartDate,
-            daily_stats: nextWeek.dailyStats,
-            departments: nextWeek.departments
-          })
-          .select('id, week_start_date, daily_stats, departments, updated_at, deleted_at')
-          .single();
-
-        if (error) {
-          syncStatus = 'error';
-          updateSyncIndicator();
-          showToast('Failed to create new schedule');
-          return;
-        }
-        const savedNext = normalizeScheduleWeek(data);
-        state.scheduleWeeks = [savedNext, ...state.scheduleWeeks.filter(w => w.id !== savedNext.id)];
-        state.activeScheduleId = savedNext.id;
-      } else {
-        state.scheduleWeeks = [nextWeek, ...state.scheduleWeeks];
-        state.activeScheduleId = nextWeek.id;
-      }
-
+      state.scheduleWeeks = [nextWeek, ...state.scheduleWeeks];
+      state.activeScheduleId = nextWeek.id;
       persistLocal();
       render();
-      showToast(`Created schedule starting ${nextSundayStr} across all 4 departments.`);
+      showToast(`Draft schedule created for ${nextSundayStr}. Save Schedule to send it.`);
     }
 
     function printSchedule() {
@@ -4201,9 +4250,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           ['Arrivals', day => week.dailyStats?.[day]?.arrivals ?? 0],
           ['Departures', day => week.dailyStats?.[day]?.departures ?? 0],
           ['Stayovers', day => week.dailyStats?.[day]?.stayovers ?? 0],
-          ['In-House / Occupancy', day => {
+          ['Occupancy %', day => {
             const stats = week.dailyStats?.[day] || {};
-            return `${getScheduleInHouseCount(stats)}/${PROPERTY_ROOM_COUNT} (${getScheduleOccupancyPct(stats)}%)`;
+            return `${getScheduleOccupancyPct(stats)}%`;
           }]
         ].map(([label, getValue]) => `
           <tr>
@@ -4214,7 +4263,11 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const employeeRows = rows.length ? rows.map(row => `
           <tr>
             <td class="border border-slate-400 px-1.5 py-1 font-semibold">${esc(row.name || '')}</td>
-            ${SCHEDULE_DAYS.map(day => `<td class="border border-slate-400 px-1 py-1 text-center">${esc(row.days?.[day]?.shift || '—')}</td>`).join('')}
+            ${SCHEDULE_DAYS.map(day => {
+              const shift = row.days?.[day]?.shift || '';
+              const background = getScheduleShiftCellBackground(shift);
+              return `<td class="border border-slate-400 px-1 py-1 text-center" style="background-color: ${background}">${esc(shift || '—')}</td>`;
+            }).join('')}
           </tr>
         `).join('') : `<tr><td colspan="${SCHEDULE_DAYS.length + 1}" class="border border-slate-400 px-2 py-3 text-center italic">No staff rows for this department.</td></tr>`;
 
@@ -4240,7 +4293,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     function renderScheduleView() {
-      const canEdit = isSuperuser();
+      const canManage = isSuperuser();
+      const canEdit = canManage && scheduleEditMode;
       const week = getActiveScheduleWeek();
       if (!week) {
         return `<div class="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs text-slate-500">Loading schedule...</div>`;
@@ -4250,6 +4304,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const activeDeptRows = Array.isArray(week.departments?.[deptMeta.key]) ? week.departments[deptMeta.key] : [];
       const disabledAttr = canEdit ? '' : 'disabled';
       const inputTone = canEdit ? 'bg-white text-slate-900' : 'bg-slate-100 text-slate-500 cursor-not-allowed';
+      const todayDayIndex = new Date().getDay();
+      const todayColumnClass = 'bg-sky-100 border-l-2 border-r-2 border-sky-300';
 
       return `
         <div class="space-y-4">
@@ -4260,14 +4316,30 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                 <h2 class="text-lg font-extrabold text-slate-900">Department Schedule</h2>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
-                <button type="button" onclick="createNextWeekSchedule()" ${disabledAttr}
-                  class="px-3 py-1.5 rounded-xl text-xs font-extrabold ${canEdit ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}">
-                  Create New Schedule
-                </button>
-                <button type="button" onclick="saveCurrentScheduleWeek()" ${disabledAttr}
-                  class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold ${canEdit ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}">
-                  Save Schedule
-                </button>
+                ${canManage && !canEdit ? `
+                  <button type="button" onclick="startScheduleEdit()"
+                    class="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold shadow-xs">
+                    Edit Schedule
+                  </button>
+                ` : ''}
+                ${canEdit ? `
+                  <button type="button" onclick="createNextWeekSchedule()"
+                    class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold shadow-xs">
+                    Create New Schedule
+                  </button>
+                  <button type="button" onclick="clearScheduleFieldsForCurrentDepartment()"
+                    class="px-3 py-1.5 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-extrabold shadow-xs">
+                    Clear Schedule
+                  </button>
+                  <button type="button" onclick="cancelScheduleEdit()"
+                    class="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-extrabold shadow-xs">
+                    Cancel
+                  </button>
+                  <button type="button" onclick="saveCurrentScheduleWeek()"
+                    class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xs">
+                    Save Schedule
+                  </button>
+                ` : ''}
                 <button type="button" onclick="printSchedule()"
                   class="px-3.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-extrabold shadow-xs">
                   Print Schedule
@@ -4301,7 +4373,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
             </div>
 
             <div class="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-              <span>${canEdit ? 'Superuser edit mode: enter shift times or notes (OFF, REQ OFF, PTO), then tap Save Schedule.' : 'View-only mode: contact a Superuser to edit schedule shifts or occupancy.'}</span>
+              <span>${canEdit ? 'Edit mode: changes stay on this device until you select Save Schedule.' : canManage ? 'View-only mode. Select Edit Schedule to make changes.' : 'View-only mode: contact a Superuser to edit schedule shifts or occupancy.'}</span>
               <span class="font-semibold text-slate-600 shrink-0">Property: ${PROPERTY_ROOM_COUNT} Rooms</span>
             </div>
           </div>
@@ -4312,7 +4384,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                 <tr class="bg-slate-900 text-white">
                   <th class="border border-slate-700 px-3 py-2 text-left w-48">${esc(deptMeta.label)} Staff</th>
                   ${SCHEDULE_DAYS.map((day, idx) => `
-                    <th class="border border-slate-700 px-2 py-2 text-center w-24">
+                    <th class="border border-slate-700 px-2 py-2 text-center w-24 ${idx === todayDayIndex ? 'bg-sky-700 border-l-2 border-r-2 border-sky-300' : ''}">
                       <div class="font-extrabold text-xs">${day}</div>
                       <div class="text-[10px] font-normal text-slate-300">${esc(getScheduleDayDateLabel(week.weekStartDate, idx))}</div>
                     </th>
@@ -4326,8 +4398,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                   return `
                     <tr class="bg-sky-50/70">
                       <td class="border border-slate-200 px-3 py-1.5 font-extrabold text-slate-800">${label}</td>
-                      ${SCHEDULE_DAYS.map(day => `
-                        <td class="border border-slate-200 px-1.5 py-1 text-center">
+                      ${SCHEDULE_DAYS.map((day, dayIndex) => `
+                        <td class="border border-slate-200 px-1.5 py-1 text-center ${dayIndex === todayDayIndex ? todayColumnClass : ''}">
                           <input type="number" min="0" value="${esc(week.dailyStats?.[day]?.[metric] ?? 0)}" ${disabledAttr}
                             onchange="updateScheduleDailyStat('${day}', '${metric}', this.value); commitScheduleDraftToLocal();"
                             class="w-16 text-center border border-slate-300 rounded px-1.5 py-1 text-xs font-bold ${inputTone}" />
@@ -4339,15 +4411,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                 }).join('')}
 
                 <tr class="bg-amber-50/90">
-                  <td class="border border-slate-200 px-3 py-1.5 font-extrabold text-amber-950">In-House &amp; Occ %</td>
-                  ${SCHEDULE_DAYS.map(day => {
+                  <td class="border border-slate-200 px-3 py-1.5 font-extrabold text-amber-950">Occupancy %</td>
+                  ${SCHEDULE_DAYS.map((day, dayIndex) => {
                     const st = week.dailyStats?.[day] || {};
-                    const inHouse = getScheduleInHouseCount(st);
                     const occPct = getScheduleOccupancyPct(st);
                     const overrideVal = st.inHouseOverride ?? '';
                     return `
-                      <td class="border border-slate-200 px-1.5 py-1 text-center space-y-1">
-                        <div class="text-[11px] font-extrabold text-slate-900">${inHouse}/${PROPERTY_ROOM_COUNT} <span class="text-amber-800">(${occPct}%)</span></div>
+                      <td class="border border-slate-200 px-1.5 py-1 text-center space-y-1 ${dayIndex === todayDayIndex ? todayColumnClass : ''}">
+                        <div class="text-[11px] font-extrabold text-slate-900">${occPct}%</div>
                         <input type="number" min="0" placeholder="Auto" value="${esc(overrideVal)}" ${disabledAttr}
                           title="Optional In-House override (leave blank for Stayovers + Arrivals)"
                           onchange="updateScheduleDailyStat('${day}', 'inHouseOverride', this.value); commitScheduleDraftToLocal();"
@@ -4362,18 +4433,22 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                   <tr class="${rowIndex % 2 === 1 ? 'bg-slate-100' : 'bg-white'} hover:bg-slate-50/70">
                     <td class="border border-slate-200 px-2 py-1.5">
                       <input type="text" value="${esc(row.name || '')}" ${disabledAttr} placeholder="Employee name..."
-                        oninput="updateScheduleEmployeeName('${row.id}', this.value)"
+                        oninput="this.value = this.value.toUpperCase(); updateScheduleEmployeeName('${row.id}', this.value)"
                         onchange="commitScheduleDraftToLocal()"
                         class="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold ${inputTone}" />
                     </td>
-                    ${SCHEDULE_DAYS.map(day => `
-                      <td class="border border-slate-200 px-1.5 py-1.5">
-                        <input type="text" value="${esc(row.days?.[day]?.shift || '')}" ${disabledAttr} placeholder="Shift / OFF / PTO"
-                          oninput="updateScheduleShiftCell('${row.id}', '${day}', this.value)"
-                          onchange="commitScheduleDraftToLocal()"
-                          class="w-full text-center border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs font-semibold ${inputTone}" />
-                      </td>
-                    `).join('')}
+                    ${SCHEDULE_DAYS.map((day, dayIndex) => {
+                      const shift = row.days?.[day]?.shift || '';
+                      const background = getScheduleShiftCellBackground(shift);
+                      return `
+                        <td class="border border-slate-200 px-1.5 py-1.5 ${dayIndex === todayDayIndex ? todayColumnClass : ''}" style="background-color: ${background}">
+                          <input type="text" value="${esc(shift)}" ${disabledAttr} placeholder="Shift / OFF / PTO"
+                            oninput="handleScheduleShiftInput(this, '${row.id}', '${day}')"
+                            onchange="commitScheduleDraftToLocal()"
+                            class="w-full text-center border border-slate-300 rounded-lg px-1.5 py-1.5 text-xs font-semibold ${inputTone}" style="background-color: ${background}" />
+                        </td>
+                      `;
+                    }).join('')}
                     ${canEdit ? `
                       <td class="border border-slate-200 px-1 py-1.5 text-center">
                         <button type="button" onclick="removeScheduleEmployeeRow('${row.id}')" title="Remove row"
@@ -4383,9 +4458,13 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                   </tr>
                 `).join('') : `
                   <tr>
-                    <td colspan="${SCHEDULE_DAYS.length + (canEdit ? 2 : 1)}" class="border border-slate-200 px-4 py-5 text-center text-xs text-slate-400">
-                      No staff rows in this department for this week yet.${canEdit ? ' Tap <strong>+ Add Employee Row</strong> below.' : ''}
+                    <td class="border border-slate-200 px-3 py-5 text-center text-xs text-slate-400">
+                      No staff rows.${canEdit ? ' Add an employee below.' : ''}
                     </td>
+                    ${SCHEDULE_DAYS.map((_, dayIndex) => `
+                      <td class="border border-slate-200 ${dayIndex === todayDayIndex ? todayColumnClass : ''}"></td>
+                    `).join('')}
+                    ${canEdit ? '<td class="border border-slate-200 bg-slate-50"></td>' : ''}
                   </tr>
                 `}
               </tbody>
@@ -4397,10 +4476,6 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
               <button type="button" onclick="addScheduleEmployeeRow()"
                 class="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs">
                 + Add Employee Row
-              </button>
-              <button type="button" onclick="saveCurrentScheduleWeek()"
-                class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xs">
-                Save Schedule
               </button>
               <button type="button" onclick="printSchedule()"
                 class="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-extrabold shadow-xs">
