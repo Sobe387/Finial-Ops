@@ -1627,6 +1627,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
                     <span class="truncate pr-2">${esc(lnk.label)}</span>
                     <span class="font-bold shrink-0 opacity-80">↗</span>
                   </button>
+                  <button type="button" onclick="openEditCustomLinkModal('${lnk.id}')" title="Edit link"
+                    class="px-2.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-bold shrink-0">Edit</button>
                   <button type="button" onclick="deleteCustomLink('${lnk.id}')" title="Remove link"
                     class="px-2.5 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold shrink-0">&times;</button>
                 </div>
@@ -1694,6 +1696,67 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!await saveCustomLinksForUser(user.id, list)) return;
       openMyLinksModal();
       showToast('Link saved.');
+    }
+
+    function openEditCustomLinkModal(linkId) {
+      const user = getCurrentUser();
+      const link = getCustomLinksForUser(user?.id).find(item => item.id === linkId);
+      if (!user?.id || !link) { showToast('Link not found.'); return; }
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Edit Link</h3>
+          <button type="button" onclick="openMyLinksModal()" class="text-slate-400 text-xl px-2">&times;</button>
+        </div>
+        <div class="space-y-3">
+          <div>
+            <label for="editCustomLinkLabelInput" class="block text-xs font-semibold text-slate-700 mb-1">Link Name <span class="text-red-600">*</span></label>
+            <input id="editCustomLinkLabelInput" type="text" maxlength="160" value="${esc(link.label)}"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+          <div>
+            <label for="editCustomLinkUrlInput" class="block text-xs font-semibold text-slate-700 mb-1">URL <span class="text-red-600">*</span></label>
+            <input id="editCustomLinkUrlInput" type="url" value="${esc(link.url)}"
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveEditedCustomLink('${link.id}');}"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-500" />
+          </div>
+          <div>
+            <label for="editCustomLinkThemeInput" class="block text-xs font-semibold text-slate-700 mb-1">Ribbon Color</label>
+            <select id="editCustomLinkThemeInput" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+              <option value="slate" ${link.theme === 'slate' ? 'selected' : ''}>Slate</option>
+              <option value="blue" ${link.theme === 'blue' ? 'selected' : ''}>Blue</option>
+              <option value="emerald" ${link.theme === 'emerald' ? 'selected' : ''}>Emerald</option>
+              <option value="amber" ${link.theme === 'amber' ? 'selected' : ''}>Amber</option>
+              <option value="violet" ${link.theme === 'violet' ? 'selected' : ''}>Violet</option>
+              <option value="rose" ${link.theme === 'rose' ? 'selected' : ''}>Rose</option>
+              <option value="teal" ${link.theme === 'teal' ? 'selected' : ''}>Teal</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex gap-2 pt-3 border-t">
+          <button type="button" onclick="openMyLinksModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
+          <button type="button" onclick="saveEditedCustomLink('${link.id}')" class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">Save Changes</button>
+        </div>
+      `);
+      setTimeout(() => document.getElementById('editCustomLinkLabelInput')?.focus(), 40);
+    }
+
+    async function saveEditedCustomLink(linkId) {
+      const user = getCurrentUser();
+      if (!user?.id) return;
+      const links = getCustomLinksForUser(user.id);
+      if (!links.some(item => item.id === linkId)) { showToast('Link not found.'); return; }
+      const label = document.getElementById('editCustomLinkLabelInput')?.value.trim() || '';
+      const rawUrl = document.getElementById('editCustomLinkUrlInput')?.value.trim() || '';
+      const url = sanitizeUrl(rawUrl);
+      const themeValue = document.getElementById('editCustomLinkThemeInput')?.value || '';
+      const theme = CUSTOM_LINK_THEMES.includes(themeValue) ? themeValue : 'slate';
+      if (!label) { alert('Please enter a link name.'); return; }
+      if (!url) { alert('Please enter a valid URL.'); return; }
+
+      const updatedLinks = links.map(item => item.id === linkId ? { ...item, label, url, theme } : item);
+      if (!await saveCustomLinksForUser(user.id, updatedLinks)) return;
+      openMyLinksModal();
+      showToast('Link updated.');
     }
 
     async function deleteCustomLink(linkId) {
