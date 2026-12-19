@@ -2908,7 +2908,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           }
         }
 
-        const initialStatus = sectionType === 'Stayover' ? null : (assignedUser?.role === 'Cleaner' ? 'DUE' : 'V/D');
+        const initialStatus = sectionType === 'Stayover' ? null : (!assignedTo || assignedUser?.role === 'Cleaner' ? 'DUE' : 'V/D');
         const newAssignment = {
           id: uid('a'), boardEpoch: Number(state.boardEpoch) || 1, roomId, sectionType,
           priority, vip, deepClean, fullClean, sheetsChanged: false, ooo: false,
@@ -3381,26 +3381,27 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
     }
 
-    async function markAllNeededAsOrdered() {
+    async function markNeededAndInCartAsOrdered() {
       const sheet = getActiveOrderSheet();
       if (!sheet || !Array.isArray(sheet.items)) return;
       const dateStr = formatShortDate(), timeStr = nowTime();
-      const neededIds = sheet.items.filter(i => i.status === 'Needed').map(i => i.id);
-      if (!neededIds.length) { showToast('No items marked Needed to update.'); return; }
-      sheet.items.forEach(i => { if (i.status === 'Needed') { i.status = 'Ordered'; i.orderedDate = dateStr; i.orderedTime = timeStr; } });
+      const updatableStatuses = ['Needed', 'In Cart'];
+      const updatableIds = sheet.items.filter(i => updatableStatuses.includes(i.status)).map(i => i.id);
+      if (!updatableIds.length) { showToast('No items marked Needed or In Cart to update.'); return; }
+      sheet.items.forEach(i => { if (updatableStatuses.includes(i.status)) { i.status = 'Ordered'; i.orderedDate = dateStr; i.orderedTime = timeStr; } });
       persistLocal(); render();
       const client = initSupabaseClient();
       if (client) {
         const { data, error } = await client.from('order_items')
           .update({ status: 'Ordered', ordered_date: dateStr, ordered_time: timeStr })
-          .eq('sheet_id', sheet.id).eq('status', 'Needed').is('deleted_at', null).select('updated_at');
+          .eq('sheet_id', sheet.id).in('status', updatableStatuses).is('deleted_at', null).select('updated_at');
         if (!error && Array.isArray(data)) {
           let maxTs = state.orderItemsSyncBySheet[sheet.id] || null;
           for (const r of data) maxTs = maxIsoTimestamp(maxTs, r.updated_at);
           state.orderItemsSyncBySheet[sheet.id] = maxTs; persistLocal();
         }
       }
-      showToast(`Marked ${neededIds.length} Needed item${neededIds.length === 1 ? '' : 's'} as Ordered.`);
+      showToast(`Marked ${updatableIds.length} item${updatableIds.length === 1 ? '' : 's'} as Ordered.`);
     }
 
     function getOrderRibbonClass(status) {
@@ -3453,6 +3454,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!sheet) return `<div class="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs text-slate-500">Loading order sheet...</div>`;
       const canAdd = canAddItemsToSheet(sheet), isPastSheet = !isLatestOrderSheet(sheet), items = sortOrderItemsForDisplay(sheet.items || []);
       const neededCount = items.filter(i => i.status === 'Needed').length;
+      const inCartCount = items.filter(i => i.status === 'In Cart').length;
       return `
         <div class="space-y-4">
           <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-3">
@@ -3507,8 +3509,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
             }).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center text-xs text-slate-400">No items on this order sheet yet. Tap <strong>+ Order Item</strong> to add one.</div>`}
           </div>
           <div class="pt-1">
-            <button type="button" onclick="markAllNeededAsOrdered()" class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm shadow-xs">
-              Mark all as Ordered${neededCount ? ` (${neededCount} Needed)` : ''}
+            <button type="button" onclick="markNeededAndInCartAsOrdered()" class="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm shadow-xs">
+              Mark all as Ordered${neededCount || inCartCount ? ` (${[neededCount ? `${neededCount} Needed` : '', inCartCount ? `${inCartCount} In Cart` : ''].filter(Boolean).join(', ')})` : ''}
             </button>
           </div>
         </div>
@@ -5545,9 +5547,9 @@ function getMaintLocationKey(ticket) {
           </div>
           ${(state.teamHubNote || state.teamHubNoteImagePath) ? `
             <div class="flex items-start gap-3 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2.5">
-              <div class="flex-1 min-w-0 space-y-2">
-                ${state.teamHubNote ? `<p class="text-sm text-sky-950 whitespace-pre-wrap">${esc(state.teamHubNote)}</p>` : ''}
-                ${teamHubImageUrl ? `<img src="${esc(teamHubImageUrl)}" alt="Team Hub note attachment" loading="lazy" class="max-h-64 max-w-full rounded-lg object-contain" />` : ''}
+              <div class="${teamHubImageUrl ? 'flex items-start gap-3' : ''} flex-1 min-w-0">
+                ${teamHubImageUrl ? `<img src="${esc(teamHubImageUrl)}" alt="Team Hub note attachment" loading="lazy" class="max-h-64 max-w-[40%] shrink-0 rounded-lg object-contain" />` : ''}
+                ${state.teamHubNote ? `<p class="text-sm text-sky-950 whitespace-pre-wrap ${teamHubImageUrl ? 'min-w-0 flex-1' : ''}">${esc(state.teamHubNote)}</p>` : ''}
               </div>
               ${superAllowed ? `<button type="button" onclick="openTeamHubNoteModal()" class="shrink-0 px-3 py-1.5 rounded-lg bg-white hover:bg-sky-100 border border-sky-300 text-sky-900 text-xs font-bold">Edit</button>` : ''}
             </div>
