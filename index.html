@@ -185,7 +185,7 @@
     const PROPERTY_ROOM_COUNT = 61;
 
     const INSPECTOR_TURNOVER_STATUSES = ['DUE', 'V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO', 'Rolled'];
-    const FRONT_DESK_TURNOVER_STATUSES = ['DUE', 'V/D', 'Rolled'];
+    const FRONT_DESK_TURNOVER_STATUSES = ['DUE', 'V/D', 'LCO', 'Rolled'];
     const CLEANER_TURNOVER_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC', 'LCO'];
     const SUPPORT_STATUSES = ['V/D', 'Stripped', 'Bed/s Made', 'DND', 'OCC', 'ARC'];
     const SUPPORT_COMPLETED_LINEN_STATUSES = ['Stripped', 'Bed/s Made'];
@@ -2299,7 +2299,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         return;
       }
       if (isFrontDeskRole(user)) {
-        if (a.sectionType !== 'Turnover' || !['DUE', 'V/D', 'Rolled', 'OOO'].includes(clickedStatus)) return;
+        if (a.sectionType !== 'Turnover' || !['DUE', 'V/D', 'LCO', 'Rolled', 'OOO'].includes(clickedStatus)) return;
       }
       if (clickedStatus === 'Rolled') {
         const markingRolled = !isRolledRoom(a);
