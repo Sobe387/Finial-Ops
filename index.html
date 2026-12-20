@@ -2337,7 +2337,18 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         if (clickedStatus === 'V/I') { a.viAt = null; a.inspectorCompleted = false; patch.vi_at = null; patch.inspector_completed = false; }
         patchAssignmentRow(a, patch); render(); return;
       }
-      if (clickedStatus === 'LCO') { openLCOModal(assignmentId); return; }
+      if (clickedStatus === 'LCO') {
+        if (a.status === 'LCO') {
+          snapshotBeforeChange(a);
+          a.status = null;
+          a.lcoTime = '';
+          patchAssignmentRow(a, { status: null, lco_time: '', prev_snapshot: buildPrevSnapshotPayload(a) });
+          render();
+          return;
+        }
+        openLCOModal(assignmentId);
+        return;
+      }
       if (clickedStatus === 'O/C') { attemptCompleteRoom(assignmentId, 'O/C'); return; }
       if (clickedStatus === 'V/C' || clickedStatus === 'ARC') { attemptCompleteRoom(assignmentId, clickedStatus); return; }
       applyDirectStatus(assignmentId, clickedStatus);
@@ -5628,8 +5639,15 @@ function getMaintLocationKey(ticket) {
     function getCompactRoomLineStyle(a, emphasizeDeepClean = false) {
       const isTurn = a.sectionType === 'Turnover';
       const displayStatus = !isTurn && a.status === 'DUE' ? 'O/D' : (a.status || (isTurn ? 'V/D' : 'O/D'));
-      if (isOOORoom(a)) return { lineClass: 'bg-zinc-100 border-zinc-400', badgeClass: 'bg-zinc-800 text-white', badgeText: isRolledRoom(a) ? 'ROLLED · OOO' : 'OOO' };
-      if (isRolledRoom(a)) return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED' };
+      const lcoBadge = a.status === 'LCO' ? (a.lcoTime ? `LCO ${a.lcoTime}` : 'LCO') : '';
+      if (isOOORoom(a)) {
+        const heldBadge = isRolledRoom(a) ? 'ROLLED · OOO' : 'OOO';
+        return { lineClass: 'bg-zinc-100 border-zinc-400', badgeClass: 'bg-zinc-800 text-white', badgeText: lcoBadge ? `${heldBadge} · ${lcoBadge}` : heldBadge };
+      }
+      if (isRolledRoom(a)) {
+        const rolledBadge = a.rolledFromStatus ? `ROLLED (${a.rolledFromStatus})` : 'ROLLED';
+        return { lineClass: 'bg-slate-100 border-slate-300', badgeClass: 'bg-slate-600 text-white', badgeText: lcoBadge ? `${rolledBadge} · ${lcoBadge}` : rolledBadge };
+      }
       if (emphasizeDeepClean && isDeepCleanPinkHighlight(a)) return { lineClass: 'bg-pink-100 border-pink-300', badgeClass: 'bg-pink-600 text-white', badgeText: displayStatus };
       if (a.rejected) return { lineClass: 'flash-red border-red-400', badgeClass: 'bg-red-600 text-white', badgeText: 'REJECTED' };
       if (isTurn && a.status === 'ARC' && a.inspectorCompleted) return { lineClass: 'bg-blue-200 border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'Verified ARC' };
