@@ -2640,6 +2640,32 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       patchAssignmentRow(a, patch); render();
     }
 
+    function canToggleRoomSection(a, user = getCurrentUser()) {
+      return Boolean(a && canManageBoardAssignments(user) && !isRolledRoom(a) && !isRoomCompletedState(a)
+        && ['Turnover', 'Stayover'].includes(a.sectionType));
+    }
+
+    function toggleRoomSection(assignmentId) {
+      const a = state.assignments.find(item => item.id === assignmentId);
+      if (!canToggleRoomSection(a)) return;
+      const nextSection = a.sectionType === 'Turnover' ? 'Stayover' : 'Turnover';
+      a.sectionType = nextSection;
+      const assignedUser = a.assignedTo ? getUser(a.assignedTo) : null;
+      a.status = nextSection === 'Stayover' ? null : (!a.assignedTo || assignedUser?.role === 'Cleaner' ? 'DUE' : 'V/D');
+      a.rolledFromStatus = ''; a.rollPrepStatus = '';
+      a.vcAt = null; a.viAt = null; a.inspectorCompleted = false; a.inspectedBy = '';
+      a.dndVerifiedAt = null; a.nsVerifiedAt = null;
+      a.rejected = false; a.rejectedReason = '';
+      expandedIds.delete(assignmentId);
+      patchAssignmentRow(a, {
+        section_type: a.sectionType, status: a.status, rolled_from_status: '', roll_prep_status: null,
+        vc_at: null, vi_at: null, inspector_completed: false, inspected_by: '',
+        dnd_verified_at: null, ns_verified_at: null, rejected: false, rejected_reason: ''
+      });
+      render();
+      showToast(`Room ${getRoom(a.roomId)?.number || ''} moved to ${nextSection}.`);
+    }
+
     function toggleRoomTask(assignmentId, taskId) {
       const user = getCurrentUser();
       const a = state.assignments.find(item => item.id === assignmentId);
@@ -2689,7 +2715,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           <h3 class="font-bold text-base text-red-700">Reject Room ${esc(room.number)}</h3>
           <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
         </div>
-        <p class="text-xs text-slate-600">Enter a rejection reason. This room will flash red with the reason displayed on the line and card.</p>
+        <p class="text-xs text-slate-600">Enter a rejection reason. It will be added to Room Tasks and shown with the room's rejection status.</p>
         <input id="rejectReasonInput" type="text" placeholder="Reason (e.g., Hair in shower, missed trash)..."
           class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" />
         <div class="flex gap-2 pt-2">
@@ -2708,10 +2734,12 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const room = getRoom(a.roomId);
       snapshotBeforeChange(a);
       a.status = 'V/D'; a.vcAt = null; a.inspectorCompleted = false; a.viAt = null; a.rejected = true; a.rejectedReason = reason;
+      a.tasks = a.tasks || [];
+      a.tasks.push({ id: uid('t'), text: reason, done: false, rejectionTask: true });
       expandedIds.delete(assignmentId); closeModal();
       patchAssignmentRow(a, {
         status: 'V/D', vc_at: null, inspector_completed: false, vi_at: null,
-        rejected: true, rejected_reason: reason, prev_snapshot: buildPrevSnapshotPayload(a)
+        rejected: true, rejected_reason: reason, tasks: a.tasks, prev_snapshot: buildPrevSnapshotPayload(a)
       });
       render(); showToast(`Room ${room?.number || ''} rejected.`);
     }
@@ -5747,6 +5775,7 @@ function getMaintLocationKey(ticket) {
       const tasksReadOnly = supportCompletedView || stayoverLockedForSupport || cleanerViewingCompleted || isFD;
       const canManageTasks = !supportCompletedView && canManageRoomTasks(a, user);
       const canDeleteTasks = canManageTasks && isSuperuser(user);
+      const canSwitchSection = canToggleRoomSection(a, user);
 
       return `
         <div class="px-3 pb-3 pt-2 border-t border-slate-200/80 bg-white/75 rounded-b-xl space-y-2.5 text-xs" onclick="event.stopPropagation()">
@@ -5791,6 +5820,7 @@ function getMaintLocationKey(ticket) {
             ${(a.tasks && a.tasks.length) ? `<div class="space-y-1">${a.tasks.map(t => `<div class="flex items-center gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5"><label class="flex min-w-0 flex-1 items-center gap-2 ${tasksReadOnly ? '' : 'cursor-pointer'}"><input type="checkbox" ${t.done ? 'checked' : ''} ${tasksReadOnly ? 'disabled' : `onchange="toggleRoomTask('${a.id}', '${t.id}')"`} class="w-4 h-4 rounded shrink-0" /><span class="${t.done ? 'line-through text-slate-400' : 'font-medium text-slate-800'} break-words">${esc(t.text)}</span></label>${canDeleteTasks ? `<button type="button" onclick="deleteRoomTask('${a.id}', '${t.id}')" aria-label="Delete task: ${esc(t.text)}" title="Delete task" class="shrink-0 px-2 py-1 rounded-md bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[10px] font-bold">Delete</button>` : ''}</div>`).join('')}</div>` : `<div class="text-[11px] text-slate-400 italic">No room tasks.</div>`}
           </div>
           <div class="flex flex-wrap gap-1.5 pt-1">
+            ${canSwitchSection ? `<button type="button" onclick="toggleRoomSection('${a.id}')" class="px-3 py-1.5 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-950 text-xs font-bold border border-violet-300">${isTurn ? 'Stayover' : 'Turnover'}</button>` : ''}
             ${canEditRoomNote(a, user) && (!supportCompletedView || isHeldRoom(a)) && (!cleanerViewingCompleted || isHeldRoom(a)) ? `<button type="button" onclick="openNoteModal('${a.id}')" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold border border-slate-300">${a.note ? 'Edit Note' : 'Add Note'}</button>` : ''}
             ${canManage ? `<button type="button" onclick="openCreateMaintTicketModal('${a.roomId}', '${a.id}')" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold border border-amber-300">Maint Ticket</button>` : ''}
             ${needsCleanStepFirst || canCompleteTurnoverAsCleanerOrSupport ? `<button type="button" onclick="attemptCompleteRoom('${a.id}', 'V/C')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold">Complete Room (V/C)</button>` : ''}
@@ -5989,7 +6019,8 @@ function getMaintLocationKey(ticket) {
             : (a.sectionType === 'Stayover' && a.status === 'DUE'
               ? 'O/D'
               : (a.status === 'LCO' && a.lcoTime ? `LCO (${a.lcoTime})` : (a.status || (a.sectionType === 'Stayover' ? 'O/D' : '—'))));
-          const taskSummary = (a.tasks && a.tasks.length) ? `Tasks: ${a.tasks.map(t => `${t.done ? '[x]' : '[ ]'} ${t.text}`).join('; ')}` : '';
+          const reportTasks = (a.tasks || []).filter(t => !t.rejectionTask);
+          const taskSummary = reportTasks.length ? `Tasks: ${reportTasks.map(t => `${t.done ? '[x]' : '[ ]'} ${t.text}`).join('; ')}` : '';
           const noteSummary = [a.rejected && a.rejectedReason ? `Rejected: ${a.rejectedReason}` : '', a.note || '', taskSummary].filter(Boolean).join(' | ');
           return `<tr><td class="border px-2 py-1 font-bold">${esc(room?.number || '')}</td><td class="border px-2 py-1">${esc(room?.type || '')}</td><td class="border px-2 py-1">${esc(a.sectionType)}</td><td class="border px-2 py-1 font-semibold">${esc(statusLabel)}</td><td class="border px-2 py-1">${esc(cleaner)}</td><td class="border px-2 py-1">${esc(a.inspectedBy || '—')}</td><td class="border px-2 py-1">${esc(noteSummary || '—')}</td></tr>`;
         }).join('');
