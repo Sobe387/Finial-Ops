@@ -77,11 +77,11 @@
 <body class="bg-slate-100 text-slate-900 min-h-screen pb-24 font-sans">
 
   <div id="lockScreen" class="no-print fixed inset-0 z-50 bg-slate-950 text-white flex flex-col items-center justify-center p-5">
-    <div class="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5 text-center">
+    <div class="w-full max-w-sm max-h-[90vh] overflow-y-auto bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5 text-center">
       <div class="space-y-1">
         <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 text-xl font-extrabold tracking-tight mx-auto">HF</div>
         <h2 class="text-lg font-bold tracking-tight pt-1">Finial Ops</h2>
-        <p id="lockScreenSubtitle" class="text-xs text-slate-400">Enter your staff PIN to unlock your board</p>
+        <p id="lockScreenSubtitle" class="text-xs text-slate-400">Sign in with your staff PIN or username and password</p>
       </div>
       <div id="lockPinForm" class="space-y-3">
         <input id="lockScreenPinInput" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="••••"
@@ -90,6 +90,29 @@
         <button type="button" onclick="submitLockScreenPin()"
           class="w-full py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold text-sm shadow-md">Unlock Board</button>
       </div>
+      <div class="flex items-center gap-3 text-[10px] uppercase tracking-wider text-slate-500">
+        <span class="h-px flex-1 bg-slate-700"></span><span>or sign in with username</span><span class="h-px flex-1 bg-slate-700"></span>
+      </div>
+      <form id="staffUsernameLoginForm" class="space-y-3 text-left" onsubmit="event.preventDefault();submitStaffUsernameLogin();">
+        <input id="staffUsernameInput" type="text" required minlength="3" maxlength="32" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username"
+          class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <input id="staffPasswordInput" type="password" required autocomplete="current-password" placeholder="Password"
+          class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <button id="staffUsernameLoginButton" type="submit"
+          class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-sm shadow-md">Sign In</button>
+      </form>
+      <div id="staffFirstPasswordPanel" class="hidden space-y-3 text-left">
+        <p class="text-xs text-slate-300">Set a new password with at least 8 characters, including uppercase, number, and special character.</p>
+        <input id="staffNewPasswordInput" type="password" autocomplete="new-password" placeholder="New password"
+          class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <input id="staffConfirmPasswordInput" type="password" autocomplete="new-password" placeholder="Confirm new password"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();submitStaffFirstPassword();}"
+          class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500" />
+        <button id="staffFirstPasswordButton" type="button" onclick="submitStaffFirstPassword()"
+          class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-sm shadow-md">Save New Password</button>
+        <button type="button" onclick="cancelStaffFirstPassword()" class="w-full py-2 text-xs font-bold text-slate-400 hover:text-white">Sign out</button>
+      </div>
+      <p id="staffAuthNotice" class="hidden text-xs text-amber-300" role="status" aria-live="polite"></p>
       <div id="lockSetupNotice" class="hidden space-y-3 pt-1">
         <p class="text-xs text-amber-300 bg-amber-950/60 border border-amber-800/70 rounded-xl p-3">
           No staff PINs have been set yet. Unlock as Superuser to assign PINs in <strong>Manage Property → Staff & Roles</strong>.
@@ -150,6 +173,7 @@
     const STORAGE_KEY = 'finial_ops_board_v3';
     const DEVICE_USER_KEY = 'finial_ops_device_user_v1';
     const SESSION_UNLOCK_KEY = 'finial_ops_session_unlocked_v1';
+    const SESSION_AUTH_STAFF_KEY = 'finial_ops_auth_staff_v1';
     const USER_LINKS_STORAGE_KEY = 'finial_ops_user_links_v1';
     const CUSTOM_LINK_THEMES = ['slate', 'blue', 'emerald', 'amber', 'violet', 'rose', 'teal'];
     const TEAM_HUB_MEDIA_BUCKET = 'team-hub-note-media';
@@ -406,6 +430,9 @@
     let teamHubPreviewObjectUrl = null;
     let toastTimer = null;
     let supabaseClient = null;
+    let staffAuthClient = null;
+    let currentAuthStaffId = null;
+    let pendingStaffAuthProfile = null;
     let activeChannel = null;
     let activeSubscriptionKey = '';
     let syncStatus = 'idle';
@@ -432,11 +459,73 @@
       return supabaseClient;
     }
 
+    function initStaffAuthClient() {
+      if (!window.supabase || !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) return null;
+      if (!staffAuthClient) {
+        staffAuthClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+          auth: { storageKey: 'finial_ops_staff_auth_v1' }
+        });
+      }
+      return staffAuthClient;
+    }
+
+    function normalizeStaffUsername(value) {
+      const username = String(value || '').trim().toLowerCase();
+      return /^[a-z0-9][a-z0-9._-]{2,31}$/.test(username) ? username : null;
+    }
+
+    function isValidStaffPassword(value) {
+      return typeof value === 'string' && value.length >= 8 &&
+        /[A-Z]/.test(value) && /\d/.test(value) && /[^A-Za-z0-9]/.test(value);
+    }
+
+    function setStaffAuthNotice(message, type = 'error') {
+      const notice = document.getElementById('staffAuthNotice');
+      if (!notice) return;
+      notice.textContent = message;
+      notice.classList.remove('hidden', 'text-red-300', 'text-emerald-300', 'text-amber-300');
+      notice.classList.add(type === 'success' ? 'text-emerald-300' : type === 'info' ? 'text-amber-300' : 'text-red-300');
+    }
+
+    function showStaffFirstPasswordForm(show) {
+      document.getElementById('staffUsernameLoginForm')?.classList.toggle('hidden', show);
+      document.getElementById('staffFirstPasswordPanel')?.classList.toggle('hidden', !show);
+      document.getElementById('lockPinForm')?.classList.toggle('hidden', show);
+      document.getElementById('lockSetupNotice')?.classList.toggle('hidden', show || lockHasPins);
+    }
+
+    async function staffFunctionErrorMessage(error, fallback) {
+      if (error?.context && typeof error.context.clone === 'function') {
+        try {
+          const responseBody = await error.context.clone().json();
+          if (typeof responseBody?.error === 'string') return responseBody.error;
+          if (typeof responseBody?.message === 'string') return responseBody.message;
+        } catch {}
+      }
+      return error?.message || fallback;
+    }
+
+    async function invokeStaffAuthFunction(functionName, body) {
+      const client = initStaffAuthClient();
+      if (!client) throw new Error('Supabase authentication is not available.');
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!sessionData.session) throw new Error('Sign in again before continuing.');
+      const { data, error } = await client.functions.invoke(functionName, {
+        body,
+        headers: { Authorization: `Bearer ${sessionData.session.access_token}` }
+      });
+      if (error) throw new Error(await staffFunctionErrorMessage(error, 'The account request failed.'));
+      if (data?.error) throw new Error(data.error);
+      return data;
+    }
+
     try {
       const savedId = sessionStorage.getItem(SESSION_UNLOCK_KEY);
       if (savedId && state.users.some(u => u.id === savedId && u.active !== false)) {
         state.currentUserId = savedId;
         isLocked = false;
+        if (sessionStorage.getItem(SESSION_AUTH_STAFF_KEY) === savedId) currentAuthStaffId = savedId;
       }
     } catch {}
 
@@ -1426,10 +1515,28 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       updateSyncIndicator();
     }
 
-    function lockBoard() {
+    async function clearStaffAuthSession() {
+      const client = initStaffAuthClient();
+      if (!client) {
+        currentAuthStaffId = null;
+        pendingStaffAuthProfile = null;
+        try { sessionStorage.removeItem(SESSION_AUTH_STAFF_KEY); } catch {}
+        return null;
+      }
+      const { error } = await client.auth.signOut();
+      if (error) return error;
+      currentAuthStaffId = null;
+      pendingStaffAuthProfile = null;
+      try { sessionStorage.removeItem(SESSION_AUTH_STAFF_KEY); } catch {}
+      return null;
+    }
+
+    async function lockBoard() {
       isLocked = true; staffPinsLoadedForManage = false; maintLocationFilterKey = null;
       try { sessionStorage.removeItem(SESSION_UNLOCK_KEY); } catch {}
       unsubscribeAllChannels(); closeModal(); expandedIds.clear(); expandedMaintIds.clear();
+      const authError = currentAuthStaffId ? await clearStaffAuthSession() : null;
+      if (authError) showToast(`Could not sign out of the staff login: ${authError.message}`);
       refreshLockScreenPinStatus();
     }
 
@@ -1437,6 +1544,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const input = document.getElementById('lockScreenPinInput'), entered = normalizePin(input?.value);
       if (input) input.value = '';
       if (!entered) return;
+      const authError = await clearStaffAuthSession();
+      if (authError) { showToast(`Could not clear the previous staff login: ${authError.message}`); return; }
       const client = initSupabaseClient();
       if (!client) { showToast('Supabase is not configured'); return; }
       const { data, error } = await client.rpc('verify_staff_pin', { p_pin: entered });
@@ -1451,7 +1560,139 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       completeUserSwitch(mapped, true);
     }
 
+    async function unlockWithStaffAuthProfile(profile) {
+      if (!profile || profile.active !== true) throw new Error('This staff login is inactive. Ask a Superuser for help.');
+      const client = initSupabaseClient();
+      if (!client) throw new Error('The staff directory is unavailable.');
+      const { data: staffRecord, error } = await client.from('staff')
+        .select('id, name, role, active, updated_at, deleted_at')
+        .eq('id', profile.staff_id)
+        .maybeSingle();
+      if (error) throw new Error(`Could not verify the staff record: ${error.message}`);
+      if (!staffRecord || staffRecord.active !== true || staffRecord.deleted_at) {
+        throw new Error('This staff login is inactive or is not linked to an active staff record.');
+      }
+      if (staffRecord.role !== profile.role) {
+        throw new Error('The login role does not match the staff record. Ask a Superuser to update the account.');
+      }
+
+      const previous = state.users.find(user => user.id === staffRecord.id);
+      const mapped = { ...mapStaffFromDb(staffRecord), pin: previous?.pin };
+      state.users = [...state.users.filter(user => user.id !== mapped.id), mapped];
+      currentAuthStaffId = mapped.id;
+      pendingStaffAuthProfile = null;
+      isLocked = false;
+      staffPinsLoadedForManage = false;
+      try { sessionStorage.setItem(SESSION_UNLOCK_KEY, mapped.id); } catch {}
+      try { sessionStorage.setItem(SESSION_AUTH_STAFF_KEY, mapped.id); } catch {}
+      document.getElementById('staffUsernameInput').value = '';
+      document.getElementById('staffPasswordInput').value = '';
+      document.getElementById('staffNewPasswordInput').value = '';
+      document.getElementById('staffConfirmPasswordInput').value = '';
+      showStaffFirstPasswordForm(false);
+      completeUserSwitch(mapped, true);
+    }
+
+    async function submitStaffUsernameLogin() {
+      const client = initStaffAuthClient();
+      const usernameInput = document.getElementById('staffUsernameInput');
+      const passwordInput = document.getElementById('staffPasswordInput');
+      const username = normalizeStaffUsername(usernameInput?.value);
+      const password = passwordInput?.value || '';
+      const button = document.getElementById('staffUsernameLoginButton');
+      if (!username) { setStaffAuthNotice('Enter a valid username (3–32 letters, numbers, dots, underscores, or hyphens).'); return; }
+      if (!password) { setStaffAuthNotice('Enter your password.'); return; }
+      if (!client) { setStaffAuthNotice('Supabase authentication is unavailable.'); return; }
+
+      button.disabled = true;
+      setStaffAuthNotice('Signing in…', 'info');
+      try {
+        const previousSessionError = await clearStaffAuthSession();
+        if (previousSessionError) throw new Error(`Could not clear the previous staff session: ${previousSessionError.message}`);
+        const { data: authData, error: authError } = await client.auth.signInWithPassword({
+          email: `${username}@staff.finialops.invalid`,
+          password
+        });
+        if (authError || !authData.user) throw new Error('Username or password was not accepted.');
+
+        const { data: profile, error: profileError } = await client.from('staff_auth_profiles')
+          .select('auth_user_id, staff_id, username, role, active, must_change_password')
+          .eq('auth_user_id', authData.user.id)
+          .maybeSingle();
+        if (profileError) throw new Error(`Could not load the staff login profile: ${profileError.message}`);
+        if (!profile || profile.username !== username) {
+          await client.auth.signOut();
+          throw new Error('This login is not linked to a staff profile. Ask a Superuser for help.');
+        }
+        if (profile.active !== true) {
+          await client.auth.signOut();
+          throw new Error('This staff login is inactive. Ask a Superuser for help.');
+        }
+        if (profile.must_change_password) {
+          pendingStaffAuthProfile = profile;
+          showStaffFirstPasswordForm(true);
+          passwordInput.value = '';
+          setStaffAuthNotice('Set a new password to finish signing in.', 'info');
+          return;
+        }
+        await unlockWithStaffAuthProfile(profile);
+      } catch (error) {
+        if (!pendingStaffAuthProfile) {
+          const signOutError = await client.auth.signOut();
+          if (signOutError.error) console.error('Could not clear rejected staff session:', signOutError.error.message);
+        }
+        console.error('Staff username sign-in failed:', error);
+        setStaffAuthNotice(error instanceof Error ? error.message : 'Staff sign-in failed.');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function submitStaffFirstPassword() {
+      const profile = pendingStaffAuthProfile;
+      const passwordInput = document.getElementById('staffNewPasswordInput');
+      const confirmInput = document.getElementById('staffConfirmPasswordInput');
+      const password = passwordInput?.value || '';
+      const button = document.getElementById('staffFirstPasswordButton');
+      if (!profile) { setStaffAuthNotice('Sign in again before changing your password.'); return; }
+      if (!isValidStaffPassword(password)) {
+        setStaffAuthNotice('Password must be at least 8 characters and include an uppercase letter, a number, and a special character.');
+        return;
+      }
+      if (password !== (confirmInput?.value || '')) { setStaffAuthNotice('The passwords do not match.'); return; }
+
+      button.disabled = true;
+      setStaffAuthNotice('Saving your new password…', 'info');
+      let passwordChanged = false;
+      try {
+        await invokeStaffAuthFunction('complete-first-login', { new_password: password });
+        passwordChanged = true;
+        await unlockWithStaffAuthProfile({ ...profile, must_change_password: false });
+      } catch (error) {
+        if (passwordChanged) {
+          const signOutError = await clearStaffAuthSession();
+          if (signOutError) console.error('Could not clear session after password change:', signOutError.message);
+          showStaffFirstPasswordForm(false);
+        }
+        console.error('First staff password change failed:', error);
+        setStaffAuthNotice(error instanceof Error ? error.message : 'Password update failed.');
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function cancelStaffFirstPassword() {
+      const error = await clearStaffAuthSession();
+      if (error) { setStaffAuthNotice(`Could not sign out: ${error.message}`); return; }
+      showStaffFirstPasswordForm(false);
+      document.getElementById('staffNewPasswordInput').value = '';
+      document.getElementById('staffConfirmPasswordInput').value = '';
+      setStaffAuthNotice('Signed out.', 'success');
+    }
+
     async function unlockForInitialSetup() {
+      const authError = await clearStaffAuthSession();
+      if (authError) { showToast(`Could not clear the previous staff login: ${authError.message}`); return; }
       const client = initSupabaseClient();
       if (!client) return;
       const { data: pinsExist } = await client.rpc('has_any_active_pins');
@@ -1494,10 +1735,20 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const select = document.getElementById('userSwitcher');
       if (select && current) select.value = current.id;
       const client = initSupabaseClient();
-      if (!client) { completeUserSwitch(chosen, true); return; }
+      if (!client) {
+        const authError = await clearStaffAuthSession();
+        if (authError) { showToast(`Could not clear the previous staff login: ${authError.message}`); return; }
+        completeUserSwitch(chosen, true);
+        return;
+      }
       const { data, error } = await client.from('staff').select('id, pin').eq('id', chosen.id).maybeSingle();
       if (error || !data) { showToast('Could not verify user'); return; }
-      if (!normalizePin(data.pin)) { completeUserSwitch(chosen, true); return; }
+      if (!normalizePin(data.pin)) {
+        const authError = await clearStaffAuthSession();
+        if (authError) { showToast(`Could not clear the previous staff login: ${authError.message}`); return; }
+        completeUserSwitch(chosen, true);
+        return;
+      }
       openPinVerifyModal(chosen);
     }
 
@@ -1527,6 +1778,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const { data, error } = await client.rpc('verify_staff_pin', { p_pin: entered });
       const matched = Array.isArray(data) ? data[0] : data;
       if (error || !matched || matched.id !== targetUserId) { showToast('Invalid PIN'); return; }
+      const authError = await clearStaffAuthSession();
+      if (authError) { showToast(`Could not clear the previous staff login: ${authError.message}`); return; }
       completeUserSwitch(mapStaffFromDb(matched), true);
     }
 
@@ -2131,6 +2384,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     function openStaffModal(userId = null) {
       if (!isSuperuser()) return;
       const existing = userId ? getUser(userId) : null;
+      const nameParts = String(existing?.name || '').trim().split(/\s+/).filter(Boolean);
+      const defaultFirstName = existing ? (nameParts.shift() || '') : '';
+      const defaultLastName = existing ? nameParts.join(' ') : '';
       openModal(`
         <div class="flex items-center justify-between border-b pb-2">
           <h3 class="font-bold text-base">${existing ? 'Edit Staff Member' : 'Add Staff Member'}</h3>
@@ -2157,12 +2413,50 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
             <input id="staffActiveChk" type="checkbox" ${existing ? (existing.active !== false ? 'checked' : '') : 'checked'} class="w-4 h-4 rounded" />
             <span>Active on Shift Roster</span>
           </label>
+          <div class="border-t border-slate-200 pt-3 space-y-2">
+            <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+              <input id="staffCreateLoginChk" type="checkbox" onchange="toggleStaffLoginFields()" class="w-4 h-4 rounded" />
+              <span>Create a username/password login</span>
+            </label>
+            <div id="staffLoginFields" class="hidden space-y-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
+              <p class="text-[11px] text-slate-600">The employee will use this username and temporary password, then set a new password at first sign-in.</p>
+              <div class="grid grid-cols-2 gap-2">
+                <input id="staffLoginFirstName" type="text" maxlength="100" value="${esc(defaultFirstName)}" placeholder="First name" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+                <input id="staffLoginLastName" type="text" maxlength="100" value="${esc(defaultLastName)}" placeholder="Last name" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+                <input id="staffLoginUsername" type="text" minlength="3" maxlength="32" autocomplete="off" autocapitalize="none" placeholder="Username" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+                <input id="staffLoginEmail" type="email" maxlength="254" placeholder="Contact email (optional)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+                <input id="staffLoginPhone" type="tel" maxlength="60" placeholder="Phone (optional)" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+                <input id="staffLoginTemporaryPassword" type="password" autocomplete="new-password" placeholder="Temporary password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+              </div>
+            </div>
+            ${existing ? `
+              <label class="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                <input id="staffResetLoginChk" type="checkbox" onchange="toggleStaffResetFields()" class="w-4 h-4 rounded" />
+                <span>Reset this login’s password</span>
+              </label>
+              <div id="staffResetLoginFields" class="hidden rounded-xl bg-amber-50 border border-amber-200 p-3">
+                <input id="staffResetTemporaryPassword" type="password" autocomplete="new-password" placeholder="Temporary password"
+                  class="w-full border border-amber-300 rounded-lg px-3 py-2 text-xs" />
+                <p class="text-[11px] text-amber-900 mt-2">The employee must choose a new password at their next sign-in.</p>
+              </div>
+            ` : ''}
+          </div>
         </div>
         <div class="flex gap-2 pt-3 border-t">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
           <button type="button" onclick="saveStaffMember(${existing ? `'${existing.id}'` : 'null'})" class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Save Staff</button>
         </div>
       `);
+    }
+
+    function toggleStaffLoginFields() {
+      const checked = Boolean(document.getElementById('staffCreateLoginChk')?.checked);
+      document.getElementById('staffLoginFields')?.classList.toggle('hidden', !checked);
+    }
+
+    function toggleStaffResetFields() {
+      const checked = Boolean(document.getElementById('staffResetLoginChk')?.checked);
+      document.getElementById('staffResetLoginFields')?.classList.toggle('hidden', !checked);
     }
 
     async function saveStaffMember(existingId) {
@@ -2173,6 +2467,60 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const pin = normalizePin(document.getElementById('staffPinInput')?.value);
       const active = Boolean(document.getElementById('staffActiveChk')?.checked);
       if (!name) { alert('Please enter a staff member name.'); return; }
+      const loginRequested = Boolean(document.getElementById('staffCreateLoginChk')?.checked);
+      const resetRequested = Boolean(document.getElementById('staffResetLoginChk')?.checked);
+      if (loginRequested && resetRequested) { alert('Choose either create login or reset password, not both.'); return; }
+      if (resetRequested && !existingId) { alert('Password reset is available only for an existing staff member.'); return; }
+      if (resetRequested && currentAuthStaffId === existingId) {
+        alert('Sign in with a different Superuser account to reset your own password.');
+        return;
+      }
+      if (resetRequested && (currentAuthStaffId !== state.currentUserId || !active)) {
+        showToast('Sign in as an active username/password Superuser to reset staff passwords.');
+        return;
+      }
+      let loginDetails = null;
+      if (loginRequested) {
+        if (!client || currentAuthStaffId !== state.currentUserId) {
+          showToast('Sign in with a username/password Superuser account before creating staff logins.');
+          return;
+        }
+        if (!active) { alert('Activate the staff member before creating a login.'); return; }
+        const authClient = initStaffAuthClient();
+        const { data: sessionData, error: sessionError } = await authClient.auth.getSession();
+        if (sessionError || !sessionData.session) {
+          showToast(sessionError?.message || 'Your username/password session expired. Sign in again.');
+          return;
+        }
+        const username = normalizeStaffUsername(document.getElementById('staffLoginUsername')?.value);
+        const firstName = document.getElementById('staffLoginFirstName')?.value.trim() || '';
+        const lastName = document.getElementById('staffLoginLastName')?.value.trim() || '';
+        const contactEmail = document.getElementById('staffLoginEmail')?.value.trim() || '';
+        const phone = document.getElementById('staffLoginPhone')?.value.trim() || '';
+        const temporaryPassword = document.getElementById('staffLoginTemporaryPassword')?.value || '';
+        if (!username) { alert('Enter a valid username (3–32 letters, numbers, dots, underscores, or hyphens).'); return; }
+        if (!firstName || !lastName || firstName.length > 100 || lastName.length > 100) {
+          alert('Enter a first and last name, each no longer than 100 characters.');
+          return;
+        }
+        if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) {
+          alert('Enter a valid contact email address or leave it blank.');
+          return;
+        }
+        if (phone.length > 60) { alert('Phone number must be 60 characters or fewer.'); return; }
+        if (!isValidStaffPassword(temporaryPassword)) {
+          alert('Temporary password must be at least 8 characters and include an uppercase letter, a number, and a special character.');
+          return;
+        }
+        loginDetails = { username, firstName, lastName, contactEmail, phone, temporaryPassword };
+      }
+      const resetTemporaryPassword = resetRequested
+        ? (document.getElementById('staffResetTemporaryPassword')?.value || '')
+        : '';
+      if (resetRequested && !isValidStaffPassword(resetTemporaryPassword)) {
+        alert('Temporary password must be at least 8 characters and include an uppercase letter, a number, and a special character.');
+        return;
+      }
 
       if (pin) {
         const dupLocal = state.users.find(u => u.id !== existingId && normalizePin(u.pin) === pin);
@@ -2200,11 +2548,53 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
         }
         target.name = name; target.role = nextRole; target.pin = pin; target.active = active;
+        if (!active && currentAuthStaffId === existingId) {
+          const authError = await clearStaffAuthSession();
+          if (authError) console.error('Could not clear the deactivated staff session:', authError.message);
+        }
         if (!active && state.currentUserId === existingId) {
           const fb = getActiveUsers()[0]; if (fb) { state.currentUserId = fb.id; setDeviceUserId(fb.id); }
         }
         lockHasPins = state.users.some(u => u.active !== false && normalizePin(u.pin) !== '');
-        persistLocal(); closeModal(); render(); showToast(`Updated ${name} (${target.role}).`);
+        persistLocal(); render();
+        if (loginDetails) {
+          try {
+            await invokeStaffAuthFunction('staff-auth-admin', {
+              action: 'create',
+              staff_id: existingId,
+              username: loginDetails.username,
+              first_name: loginDetails.firstName,
+              last_name: loginDetails.lastName,
+              contact_email: loginDetails.contactEmail,
+              phone: loginDetails.phone,
+              role: nextRole,
+              temporary_password: loginDetails.temporaryPassword
+            });
+          } catch (error) {
+            console.error('Staff record updated but login creation failed:', error);
+            showToast(`Staff record updated, but login creation failed: ${error instanceof Error ? error.message : 'Account request failed.'}`);
+            return;
+          }
+        }
+        if (resetRequested) {
+          try {
+            await invokeStaffAuthFunction('staff-auth-admin', {
+              action: 'reset',
+              staff_id: existingId,
+              temporary_password: resetTemporaryPassword
+            });
+          } catch (error) {
+            console.error('Staff record updated but password reset failed:', error);
+            showToast(`Staff record updated, but password reset failed: ${error instanceof Error ? error.message : 'Account request failed.'}`);
+            return;
+          }
+        }
+        closeModal(); render();
+        showToast(resetRequested
+          ? `Updated ${name}; the employee must change their password at next sign-in.`
+          : loginDetails
+            ? `Updated ${name}; the login requires a password change at first sign-in.`
+            : `Updated ${name} (${target.role}).`);
       } else {
         const newStaff = { id: uid('u'), name, role: STAFF_ROLES.includes(role) ? role : 'Cleaner', pin, active };
         if (client) {
@@ -2218,7 +2608,29 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         }
         state.users.push(mapStaffFromDb(newStaff));
         lockHasPins = state.users.some(u => u.active !== false && normalizePin(u.pin) !== '');
-        persistLocal(); closeModal(); render(); showToast(`Added ${name} (${role}).`);
+        persistLocal();
+        if (loginDetails) {
+          try {
+            await invokeStaffAuthFunction('staff-auth-admin', {
+              action: 'create',
+              staff_id: newStaff.id,
+              username: loginDetails.username,
+              first_name: loginDetails.firstName,
+              last_name: loginDetails.lastName,
+              contact_email: loginDetails.contactEmail,
+              phone: loginDetails.phone,
+              role: newStaff.role,
+              temporary_password: loginDetails.temporaryPassword
+            });
+          } catch (error) {
+            console.error('Staff record created but login creation failed:', error);
+            closeModal(); render();
+            showToast(`Staff record added, but login creation failed. Edit this staff member and try again: ${error instanceof Error ? error.message : 'Account request failed.'}`);
+            return;
+          }
+        }
+        closeModal(); render();
+        showToast(loginDetails ? `Added ${name}; the login requires a password change at first sign-in.` : `Added ${name} (${role}).`);
       }
     }
 
@@ -2236,6 +2648,10 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
       target.active = nextActive;
       if (!target.active) {
+        if (currentAuthStaffId === userId) {
+          const authError = await clearStaffAuthSession();
+          if (authError) showToast(`Could not clear the deactivated staff session: ${authError.message}`);
+        }
         const toUnassign = state.assignments.filter(a => a.assignedTo === userId && !isRoomCompletedState(a));
         toUnassign.forEach(a => { a.assignedTo = null; });
         if (client && toUnassign.length) await client.from('assignments').update({ assigned_to: null }).in('id', toUnassign.map(a => a.id));
@@ -2262,6 +2678,10 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const { data, error } = await client.from('staff').update({ deleted_at: new Date().toISOString(), active: false }).eq('id', userId).select('updated_at').single();
         if (error) { showToast('Failed to remove staff member'); return; }
         if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
+      }
+      if (currentAuthStaffId === userId) {
+        const authError = await clearStaffAuthSession();
+        if (authError) showToast(`Could not clear the removed staff session: ${authError.message}`);
       }
       state.users = state.users.filter(u => u.id !== userId);
       state.standaloneTasks.forEach(t => { if (t.assignedTo === userId) t.assignedTo = null; });
@@ -5989,7 +6409,7 @@ function getMaintLocationKey(ticket) {
             <div><h2 class="text-base font-extrabold text-slate-900">Manage Property</h2><p class="text-xs text-slate-500">Superuser control: Staff &amp; Roles + Master Room Roster</p></div>
           </div>
           <div class="bg-white border border-slate-200 rounded-2xl p-3.5 shadow-xs space-y-2.5">
-            <div class="flex items-center justify-between"><div><h3 class="text-sm font-extrabold text-slate-900">Staff &amp; Roles (${state.users.length})</h3><p class="text-[11px] text-slate-500">Add staff, assign roles or PINs, and activate or deactivate users.</p></div><button type="button" onclick="openStaffModal()" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold">+ Add Staff</button></div>
+            <div class="flex items-center justify-between"><div><h3 class="text-sm font-extrabold text-slate-900">Staff &amp; Roles (${state.users.length})</h3><p class="text-[11px] text-slate-500">Add staff, assign roles or PINs, create logins, and activate or deactivate users.</p></div><button type="button" onclick="openStaffModal()" class="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold">+ Add Staff</button></div>
             <div class="space-y-1.5">
               ${state.users.map(u => { const isActive = u.active !== false; return `<div class="flex items-center justify-between gap-2 border rounded-xl px-3 py-2 text-xs ${isActive ? 'bg-slate-50 border-slate-200' : 'bg-slate-100/80 border-slate-200 opacity-70'}"><div class="min-w-0"><div class="flex items-center gap-1.5 flex-wrap"><span class="font-extrabold text-slate-900">${esc(u.name)}</span><span class="px-2 py-0.5 rounded-full bg-white border border-slate-300 text-slate-700 text-[10px] font-bold">${esc(u.role)}</span><span class="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-mono">PIN: ${esc(u.pin || '—')}</span>${!isActive ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">Inactive</span>` : ''}</div></div><div class="flex items-center gap-1 shrink-0"><button type="button" onclick="openStaffModal('${u.id}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold">Edit</button><button type="button" onclick="toggleStaffActive('${u.id}')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-amber-800 font-bold">${isActive ? 'Deactivate' : 'Activate'}</button><button type="button" onclick="deleteStaffMember('${u.id}')" class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold">Delete</button></div></div>`; }).join('')}
             </div>
