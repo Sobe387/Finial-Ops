@@ -8,32 +8,9 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Finial Ops" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="finial-icon-192.png" />
   <title>Finial Ops Board</title>
-  <script>
-    (function setupWebAppManifestAndIcon() {
-      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#0f172a"/><circle cx="132" cy="142" r="24" fill="#34d399"/><text x="256" y="295" text-anchor="middle" font-family="Arial, sans-serif" font-size="168" font-weight="800" fill="#ffffff">HF</text></svg>`;
-      const iconDataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgIcon);
-      const appleIcon = document.createElement('link');
-      appleIcon.rel = 'apple-touch-icon';
-      appleIcon.href = iconDataUrl;
-      document.head.appendChild(appleIcon);
-      const manifest = {
-        name: 'Finial Ops Board',
-        short_name: 'Finial Ops',
-        description: 'Finial Ops room turnover and operations board',
-        start_url: '.',
-        scope: '.',
-        display: 'standalone',
-        background_color: '#f1f5f9',
-        theme_color: '#0f172a',
-        icons: [{ src: iconDataUrl, sizes: '192x192 512x512', type: 'image/svg+xml', purpose: 'any' }]
-      };
-      const manifestLink = document.createElement('link');
-      manifestLink.rel = 'manifest';
-      manifestLink.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
-      document.head.appendChild(manifestLink);
-    })();
-  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
@@ -55,11 +32,21 @@
       50% { background-color: #fecaca; border-color: #dc2626; }
     }
     .flash-red { animation: flashRed 1.15s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      #chatMessages .flash-red, #chatMessages .flash-light-green, #chatMessages .flash-light-blue { animation: none; }
+      #chatMessages .flash-red { background-color: #fef2f2; border-color: #f87171; }
+      #chatMessages .flash-light-green { background-color: #f0fdf4; border-color: #4ade80; }
+      #chatMessages .flash-light-blue { background-color: #eff6ff; border-color: #60a5fa; }
+    }
     @keyframes flashYellow {
       0%, 100% { background-color: #fefce8; border-color: #facc15; }
       50% { background-color: #fef08a; border-color: #ca8a04; }
     }
     .flash-yellow { animation: flashYellow 1.2s ease-in-out infinite; }
+    @media (min-width: 1024px) {
+      body.chat-layout { padding-right: 22rem; }
+      #chatPanel { width: 22rem; }
+    }
     @page scheduleLandscape { size: letter landscape; margin: 0.35in; }
     @media print {
       body { background: #ffffff !important; padding: 0 !important; margin: 0 !important; }
@@ -120,6 +107,7 @@
         <p id="headerSubtitle" class="text-[11px] text-slate-300 truncate"></p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
+      <button id="notificationsButton" type="button" onclick="openNotifications()" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Notifications <span id="notificationsCount"></span></button>
       <button id="headerHubBtn" type="button" onclick="setTab('dashboard')" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Hub</button>
       <button type="button" onclick="lockBoard()" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">Lock</button>
       </div>
@@ -132,6 +120,29 @@
   </header>
 
   <div id="toastBanner" class="no-print hidden fixed top-20 left-1/2 -translate-x-1/2 z-[70] max-w-md w-[92%] bg-slate-900 text-white text-xs font-semibold px-3.5 py-2.5 rounded-xl shadow-lg text-center"></div>
+  <button id="chatBubble" type="button" onclick="toggleChatPanel()" aria-label="Open chat"
+    class="no-print hidden fixed right-4 bottom-20 z-40 rounded-full bg-sky-700 px-4 py-3 text-white font-bold shadow-lg lg:hidden">Chat</button>
+  <aside id="chatPanel" aria-label="Team chat" class="no-print hidden fixed inset-y-0 right-0 z-40 w-full sm:w-96 bg-white border-l border-slate-200 shadow-xl flex flex-col">
+    <div class="p-3 border-b border-slate-200 space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="font-extrabold text-slate-900">Team Chat</h2>
+        <button type="button" onclick="toggleChatPanel()" class="lg:hidden px-2 text-xl text-slate-600" aria-label="Close chat">&times;</button>
+      </div>
+      <select id="chatConversationSelect" onchange="selectChatConversation(this.value)" aria-label="Chat space or private conversation" class="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm"></select>
+      <div class="flex flex-wrap gap-1">
+        <button type="button" onclick="openChatDirectModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Private Message</button>
+        <button id="chatCreateButton" type="button" onclick="openChatCreateModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold disabled:opacity-40">+ Chat</button>
+        <button id="chatAddMembersButton" type="button" onclick="openChatMembersModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">+ Member</button>
+        <button id="chatActivityButton" type="button" onclick="openChatActivityModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Activity</button>
+      </div>
+      <p id="chatStatus" role="status" class="text-xs text-slate-500"></p>
+    </div>
+    <div id="chatMessages" aria-live="polite" class="flex-1 overflow-y-auto p-3 space-y-3"></div>
+    <form onsubmit="event.preventDefault();sendChatMessage();" class="border-t border-slate-200 p-3 space-y-2">
+      <textarea id="chatMessageInput" maxlength="4000" rows="2" aria-label="Message" placeholder="Write a message" class="w-full resize-none rounded-lg border border-slate-300 px-2 py-2 text-sm"></textarea>
+      <button id="chatSendButton" type="submit" class="w-full rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Send</button>
+    </form>
+  </aside>
   <main id="appMain" class="no-print max-w-3xl mx-auto px-3 py-3 space-y-4"></main>
 
   <div id="maintLocationOverlay" class="no-print hidden fixed inset-0 z-40 bg-slate-100 overflow-y-auto pb-20"></div>
@@ -148,6 +159,11 @@
     const SUPABASE_URL = 'https://jiizuoduevvdotrqdvif.supabase.co';
     const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_m_wt6p-oO4XbmUBTLUHGiQ_qY9823-9';
     const BOARD_META_ID = 'default';
+    const ENABLE_STAFF_NOTIFICATIONS = false;
+    const ENABLE_STAFF_CHAT = false;
+    const ENABLE_DEVICE_PUSH = false;
+    const ENABLE_SECURE_STAFF_WRITES = false;
+    const PUSH_VAPID_PUBLIC_KEY = '';
     const STORAGE_KEY = 'finial_ops_board_v3';
     const DEVICE_USER_KEY = 'finial_ops_device_user_v1';
     const USER_LINKS_STORAGE_KEY = 'finial_ops_user_links_v1';
@@ -333,6 +349,37 @@
       return normalizeCustomLinks(list);
     }
 
+    async function saveStaffLinksOnServer(client, userId, links) {
+      if (!ENABLE_SECURE_STAFF_WRITES) {
+        return client.from('staff').update({ custom_links: links }).eq('id', userId).select('id').maybeSingle();
+      }
+      const authClient = initStaffAuthClient();
+      if (!authClient || isLocked || currentAuthStaffId !== userId) {
+        return { data: null, error: { message: 'Sign in to update your own links.' } };
+      }
+      const { error } = await authClient.rpc('update_my_staff_links', { p_links: links });
+      return { data: error ? null : { id: userId }, error };
+    }
+
+    async function writeStaffOnServer(client, action, staffId, fields = {}) {
+      if (ENABLE_SECURE_STAFF_WRITES) {
+        const authClient = initStaffAuthClient();
+        if (!authClient || isLocked || !currentAuthStaffId) {
+          return { data: null, error: { message: 'Sign in as a Superuser to manage staff.' } };
+        }
+        const { data, error } = await authClient.rpc('manage_staff_record', {
+          p_action: action, p_staff_id: staffId, p_name: fields.name ?? null,
+          p_role: fields.role ?? null, p_active: fields.active ?? null
+        });
+        return { data: error ? null : { updated_at: data }, error };
+      }
+      if (action === 'create') {
+        return client.from('staff').insert({ id: staffId, ...fields, pin: '' }).select('updated_at').single();
+      }
+      const changes = action === 'remove' ? { deleted_at: new Date().toISOString(), active: false } : fields;
+      return client.from('staff').update(changes).eq('id', staffId).select('updated_at').single();
+    }
+
     async function syncCustomLinksForUser(userId) {
       if (!userId) return;
       const client = initSupabaseClient();
@@ -348,8 +395,7 @@
       if (data.custom_links == null) {
         const legacyLinks = normalizeCustomLinks(mapObj[userId]);
         if (legacyLinks.length) {
-          const { data: updated, error: updateError } = await client
-            .from('staff').update({ custom_links: legacyLinks }).eq('id', userId).select('id').maybeSingle();
+          const { data: updated, error: updateError } = await saveStaffLinksOnServer(client, userId, legacyLinks);
           if (updateError || !updated) {
             syncStatus = 'error'; updateSyncIndicator();
             showToast('Could not sync My Links.');
@@ -370,8 +416,7 @@
         return false;
       }
       const normalized = normalizeCustomLinks(links);
-      const { data, error } = await client
-        .from('staff').update({ custom_links: normalized }).eq('id', userId).select('id').maybeSingle();
+      const { data, error } = await saveStaffLinksOnServer(client, userId, normalized);
       if (error || !data) {
         syncStatus = 'error'; updateSyncIndicator();
         showToast('Could not save My Links.');
@@ -413,6 +458,25 @@
     let supabaseClient = null;
     let staffAuthClient = null;
     let currentAuthStaffId = null;
+    let notificationGeneration = 0;
+    let notificationRequest = 0;
+    let notificationRefreshTimer = null;
+    let notificationItems = [];
+    let notificationUnreadCount = 0;
+    let notificationError = '';
+    let chatGeneration = 0;
+    let chatRequest = 0;
+    let chatTimer = null;
+    let chatOpen = false;
+    let chatSelectedId = '';
+    let chatConversations = [];
+    let chatMembers = [];
+    let chatDirectory = [];
+    let chatMessageSignature = '';
+    let chatDrafts = new Map();
+    let chatSending = false;
+    let collaborationChannel = null;
+    let collaborationRefreshTimer = null;
     let pendingStaffAuthProfile = null;
     let activeChannel = null;
     let activeSubscriptionKey = '';
@@ -506,6 +570,484 @@
       if (toastTimer) clearTimeout(toastTimer);
       toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
     }
+
+    function renderNotificationBadge() {
+      const button = document.getElementById('notificationsButton');
+      const count = document.getElementById('notificationsCount');
+      button.classList.toggle('hidden', !ENABLE_STAFF_NOTIFICATIONS || isLocked || !currentAuthStaffId);
+      count.textContent = notificationError ? '!' : notificationUnreadCount ? `(${notificationUnreadCount})` : '';
+    }
+
+    function stopStaffNotifications() {
+      notificationGeneration++;
+      notificationRequest++;
+      if (notificationRefreshTimer) clearInterval(notificationRefreshTimer);
+      notificationRefreshTimer = null;
+      notificationItems = [];
+      notificationUnreadCount = 0;
+      notificationError = '';
+      renderNotificationBadge();
+    }
+
+    async function refreshStaffNotifications() {
+      if (!ENABLE_STAFF_NOTIFICATIONS || isLocked || !currentAuthStaffId || document.visibilityState === 'hidden') return;
+      const client = initStaffAuthClient();
+      if (!client) {
+        notificationError = 'Authentication is unavailable.';
+        renderNotificationBadge();
+        return;
+      }
+      const generation = notificationGeneration;
+      const request = ++notificationRequest;
+      const staffId = currentAuthStaffId;
+      try {
+        const [itemsResult, countResult] = await Promise.all([
+          client.from('staff_notifications').select('id, kind, title, body, resource_id, created_at, read_at')
+            .eq('recipient_staff_id', staffId).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(50),
+          client.from('staff_notifications').select('id', { count: 'exact', head: true })
+            .eq('recipient_staff_id', staffId).is('read_at', null)
+        ]);
+        if (itemsResult.error || countResult.error) throw itemsResult.error || countResult.error;
+        if (generation !== notificationGeneration || request !== notificationRequest || isLocked || staffId !== currentAuthStaffId) return;
+        notificationItems = itemsResult.data || [];
+        notificationUnreadCount = countResult.count || 0;
+        notificationError = '';
+      } catch (error) {
+        if (generation !== notificationGeneration || request !== notificationRequest || isLocked || staffId !== currentAuthStaffId) return;
+        notificationError = error?.message || 'Could not load notifications.';
+        console.error('Notification refresh failed:', error);
+      }
+      renderNotificationBadge();
+    }
+
+    function startStaffNotifications() {
+      stopStaffNotifications();
+      if (!ENABLE_STAFF_NOTIFICATIONS) return;
+      refreshStaffNotifications();
+      notificationRefreshTimer = setInterval(refreshStaffNotifications, 30000);
+    }
+
+    async function openNotifications() {
+      if (!ENABLE_STAFF_NOTIFICATIONS || isLocked || !currentAuthStaffId) return;
+      const generation = notificationGeneration;
+      await refreshStaffNotifications();
+      if (generation !== notificationGeneration || isLocked || !currentAuthStaffId) return;
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">Notifications</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close notifications">&times;</button>
+        </div>
+        ${notificationError ? `<p class="text-sm text-red-700">${esc(notificationError)}</p>` : ''}
+        ${notificationItems.length ? `<div class="space-y-2">${notificationItems.map(item => `
+          <div class="rounded-xl border p-3 ${item.read_at ? 'border-slate-200' : 'border-sky-300 bg-sky-50'}">
+            <div class="text-sm font-bold">${esc(item.title)}</div>
+            <div class="text-sm whitespace-pre-wrap">${esc(item.body)}</div>
+            <div class="mt-1 flex items-center justify-between gap-2 text-xs text-slate-500">
+              <span>${esc(new Date(item.created_at).toLocaleString())}</span>
+              ${item.read_at ? '<span>Read</span>' : `<button type="button" data-notification-id="${esc(item.id)}" onclick="markNotificationRead(this.dataset.notificationId)" class="font-bold text-sky-700">Mark read</button>`}
+            </div>
+            ${item.kind === 'chat_message' && ENABLE_STAFF_CHAT ? `<button type="button" data-conversation-id="${esc(item.resource_id)}" onclick="openChatFromNotification(this.dataset.conversationId)" class="mt-2 text-xs font-bold text-sky-700">Open chat</button>` : ''}
+          </div>`).join('')}</div>` : `<p class="text-sm text-slate-500">${notificationError ? 'Notifications could not be loaded.' : 'No notifications yet.'}</p>`}
+      `);
+    }
+
+    async function markNotificationRead(id) {
+      const generation = notificationGeneration;
+      const client = initStaffAuthClient();
+      if (!client || isLocked || !currentAuthStaffId) { showToast('Sign in to update notifications.'); return; }
+      try {
+        const { error } = await client.rpc('mark_staff_notification_read', { p_notification_id: id });
+        if (error) throw error;
+        if (generation !== notificationGeneration || isLocked) return;
+        await openNotifications();
+      } catch (error) {
+        if (generation !== notificationGeneration || isLocked) return;
+        showToast(`Could not mark notification read: ${error?.message || 'Unknown error'}`);
+      }
+    }
+
+    function renderChatShell() {
+      const enabled = ENABLE_STAFF_CHAT && ENABLE_SECURE_STAFF_WRITES && !isLocked && Boolean(currentAuthStaffId);
+      const desktop = window.matchMedia('(min-width: 1024px)').matches;
+      document.body.classList.toggle('chat-layout', enabled && desktop);
+      document.getElementById('chatPanel').classList.toggle('hidden', !enabled || (!desktop && !chatOpen));
+      document.getElementById('chatBubble').classList.toggle('hidden', !enabled || chatOpen);
+    }
+
+    function toggleChatPanel() {
+      if (!ENABLE_STAFF_CHAT || isLocked) return;
+      chatOpen = !chatOpen;
+      renderChatShell();
+      if (chatOpen) refreshChat();
+    }
+
+    function openChatFromNotification(id) {
+      if (!ENABLE_STAFF_CHAT || isLocked) return;
+      if (chatSelectedId) chatDrafts.set(chatSelectedId, document.getElementById('chatMessageInput').value);
+      chatSelectedId = id;
+      chatMessageSignature = '';
+      document.getElementById('chatMessageInput').value = chatDrafts.get(id) || '';
+      chatOpen = true;
+      closeModal();
+      renderChatShell();
+      refreshChat();
+    }
+
+    function stopChat() {
+      chatGeneration++;
+      chatRequest++;
+      if (collaborationRefreshTimer) clearTimeout(collaborationRefreshTimer);
+      collaborationRefreshTimer = null;
+      if (collaborationChannel && staffAuthClient) {
+        staffAuthClient.removeChannel(collaborationChannel).catch(error => console.error('Could not close the collaboration subscription:', error));
+      }
+      collaborationChannel = null;
+      if (chatTimer) clearInterval(chatTimer);
+      chatTimer = null;
+      chatOpen = false;
+      chatSelectedId = '';
+      chatConversations = [];
+      chatMembers = [];
+      chatDirectory = [];
+      chatMessageSignature = '';
+      chatDrafts.clear();
+      chatSending = false;
+      document.getElementById('chatMessageInput').value = '';
+      document.getElementById('chatMessages').innerHTML = '';
+      document.getElementById('chatConversationSelect').innerHTML = '';
+      document.getElementById('chatStatus').textContent = '';
+      renderChatShell();
+    }
+
+    function startChat() {
+      stopChat();
+      if ((ENABLE_STAFF_CHAT || ENABLE_STAFF_NOTIFICATIONS) && ENABLE_SECURE_STAFF_WRITES) startCollaborationRealtime();
+      if (!ENABLE_STAFF_CHAT) return;
+      if (!ENABLE_SECURE_STAFF_WRITES) {
+        console.error('Chat cannot start until secure staff writes are enabled.');
+        return;
+      }
+      renderChatShell();
+      refreshChat();
+      chatTimer = setInterval(refreshChat, 10000);
+    }
+
+    function startCollaborationRealtime() {
+      const client = initStaffAuthClient();
+      if (!client || !currentAuthStaffId || isLocked) return;
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      const refreshSoon = () => {
+        if (generation !== chatGeneration || isLocked || document.visibilityState === 'hidden') return;
+        if (collaborationRefreshTimer) clearTimeout(collaborationRefreshTimer);
+        collaborationRefreshTimer = setTimeout(() => {
+          collaborationRefreshTimer = null;
+          refreshChat(); refreshStaffNotifications();
+        }, 300);
+      };
+      const channel = client.channel(`finial_collaboration_${staffId}`)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'staff_auth_profiles', filter: `staff_id=eq.${staffId}` }, payload => {
+          if (generation !== chatGeneration || isLocked) return;
+          if (payload.new?.active !== true || payload.new?.must_change_password === true) {
+            lockBoard().then(() => showToast('Your staff session is no longer active.')).catch(error => console.error('Could not lock an inactive session:', error));
+          }
+        })
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, refreshSoon)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, refreshSoon)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'staff_notifications', filter: `recipient_staff_id=eq.${staffId}` }, refreshSoon);
+      channel.subscribe(status => {
+        if (generation === chatGeneration && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
+          console.error('Collaboration updates disconnected; periodic refresh remains active.');
+        }
+      });
+      collaborationChannel = channel;
+    }
+
+    function chatConversationLabel(conversation) {
+      if (conversation.kind === 'space') return `${conversation.emoji} ${conversation.name}`;
+      const other = chatMembers.find(member => member.conversation_id === conversation.id && member.staff_id !== currentAuthStaffId);
+      const person = chatDirectory.find(entry => entry.staff_id === other?.staff_id);
+      return `Private: ${person?.display_name || 'Inactive user'}`;
+    }
+
+    function renderChatConversations() {
+      const select = document.getElementById('chatConversationSelect');
+      select.innerHTML = chatConversations.length
+        ? chatConversations.map(conversation => `<option value="${esc(conversation.id)}">${esc(chatConversationLabel(conversation))}</option>`).join('')
+        : '<option value="">No conversations yet</option>';
+      select.value = chatSelectedId;
+      const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
+      const canManage = Boolean(selected && selected.kind === 'space' && isSuperuser());
+      document.getElementById('chatCreateButton').disabled = !isSuperuser();
+      document.getElementById('chatAddMembersButton').classList.toggle('hidden', !canManage);
+      document.getElementById('chatActivityButton').classList.toggle('hidden', !canManage);
+      document.getElementById('chatMessageInput').disabled = !selected;
+      document.getElementById('chatSendButton').disabled = !selected || chatSending;
+    }
+
+    function chatMessageTone(message) {
+      if (!message.is_system) return message.sender_staff_id === currentAuthStaffId ? 'bg-sky-50 text-slate-900' : 'bg-slate-50 text-slate-900';
+      if (message.activity_kind === 'room' && message.activity_snapshot) {
+        const snapshot = message.activity_snapshot;
+        return `${getCompactRoomLineStyle(mapAssignmentFromDb(snapshot), false, Boolean(snapshot.priority_room)).lineClass} text-slate-900 border`;
+      }
+      if (message.activity_kind === 'maintenance' && message.activity_snapshot) {
+        return `${getMaintTicketCardTone(mapMaintTicketFromDb(message.activity_snapshot), new Date(message.created_at))} text-slate-900 border`;
+      }
+      return 'bg-slate-100 text-slate-600';
+    }
+
+    function renderChatMessages(messages) {
+      const container = document.getElementById('chatMessages');
+      const signature = `${chatSelectedId}:${messages.map(message => message.id).join(',')}`;
+      if (signature === chatMessageSignature) return;
+      chatMessageSignature = signature;
+      const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+      container.innerHTML = messages.length ? messages.map(message => `
+        <div class="rounded-xl px-3 py-2 ${chatMessageTone(message)}">
+          <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+            <strong>${esc(message.sender_name)}</strong><span>${esc(new Date(message.created_at).toLocaleString())}</span>
+          </div>
+          <p class="text-sm whitespace-pre-wrap break-words">${esc(message.body)}</p>
+        </div>`).join('') : '<p class="text-sm text-slate-500">No messages in this conversation yet.</p>';
+      if (nearBottom || messages.length <= 1) container.scrollTop = container.scrollHeight;
+    }
+
+    async function refreshChat() {
+      if (!ENABLE_STAFF_CHAT || !ENABLE_SECURE_STAFF_WRITES || isLocked || !currentAuthStaffId || document.visibilityState === 'hidden') return;
+      const client = initStaffAuthClient();
+      const status = document.getElementById('chatStatus');
+      if (!client) { status.textContent = 'Chat authentication is unavailable.'; return; }
+      const generation = chatGeneration;
+      const request = ++chatRequest;
+      const staffId = currentAuthStaffId;
+      try {
+        const [conversationsResult, membersResult, directoryResult] = await Promise.all([
+          client.from('chat_conversations').select('id, kind, name, emoji, created_at, last_message_at')
+            .order('last_message_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }),
+          client.from('chat_members').select('conversation_id, staff_id'),
+          client.rpc('chat_active_directory')
+        ]);
+        if (conversationsResult.error || membersResult.error || directoryResult.error) {
+          throw conversationsResult.error || membersResult.error || directoryResult.error;
+        }
+        if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId) return;
+        chatConversations = conversationsResult.data || [];
+        chatMembers = membersResult.data || [];
+        chatDirectory = directoryResult.data || [];
+        if (!chatConversations.some(conversation => conversation.id === chatSelectedId)) {
+          chatSelectedId = chatConversations[0]?.id || '';
+          chatMessageSignature = '';
+          document.getElementById('chatMessageInput').value = chatDrafts.get(chatSelectedId) || '';
+        }
+        renderChatConversations();
+        if (!chatSelectedId) {
+          document.getElementById('chatMessages').innerHTML = '<p class="text-sm text-slate-500">Choose Private Message or ask a Superuser to add you to a space.</p>';
+          status.textContent = '';
+          return;
+        }
+        const selected = chatSelectedId;
+        const { data: messages, error } = await client.from('chat_messages')
+          .select('id, sender_staff_id, sender_name, body, is_system, activity_kind, activity_snapshot, created_at')
+          .eq('conversation_id', selected).order('id', { ascending: false }).limit(200);
+        if (error) throw error;
+        if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId || selected !== chatSelectedId) return;
+        renderChatMessages((messages || []).reverse());
+        status.textContent = '';
+      } catch (error) {
+        if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId) return;
+        console.error('Chat refresh failed:', error);
+        status.textContent = `Chat unavailable: ${error?.message || 'Check your connection.'}`;
+        if (error?.code === '42501' && error?.message?.includes('active staff login')) {
+          await lockBoard();
+          showToast('This staff login is no longer active.');
+        }
+      }
+    }
+
+    function selectChatConversation(id) {
+      if (chatSelectedId) chatDrafts.set(chatSelectedId, document.getElementById('chatMessageInput').value);
+      chatSelectedId = id;
+      chatMessageSignature = '';
+      document.getElementById('chatMessageInput').value = chatDrafts.get(id) || '';
+      document.getElementById('chatMessages').innerHTML = '';
+      renderChatConversations();
+      refreshChat();
+    }
+
+    async function sendChatMessage() {
+      if (!ENABLE_STAFF_CHAT || isLocked || chatSending || !chatSelectedId) return;
+      const client = initStaffAuthClient();
+      if (!client) { showToast('Chat authentication is unavailable.'); return; }
+      const input = document.getElementById('chatMessageInput');
+      const body = input.value.trim();
+      if (!body) { showToast('Enter a message first.'); return; }
+      const conversationId = chatSelectedId, generation = chatGeneration;
+      chatSending = true; renderChatConversations();
+      try {
+        const { error } = await client.rpc('chat_send_message', { p_conversation_id: conversationId, p_body: body });
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked) return;
+        if (chatSelectedId === conversationId && input.value.trim() === body) input.value = '';
+        if ((chatDrafts.get(conversationId) || '').trim() === body) chatDrafts.delete(conversationId);
+        await refreshChat();
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked) showToast(`Message not sent: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (generation === chatGeneration) { chatSending = false; renderChatConversations(); }
+      }
+    }
+
+    function chatMemberChoices(excludeIds = []) {
+      const members = chatDirectory.filter(person => !excludeIds.includes(person.staff_id));
+      if (!members.length) return '<p class="text-xs text-slate-500">No other active staff are available.</p>';
+      return `<div class="max-h-56 overflow-y-auto space-y-1">${members.map(person => `
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="chat-member-choice" value="${esc(person.staff_id)}" /> ${esc(person.display_name)}</label>`).join('')}</div>`;
+    }
+
+    function selectedChatMembers() {
+      return Array.from(document.querySelectorAll('#modalPanel .chat-member-choice:checked')).map(input => input.value);
+    }
+
+    function openChatDirectModal() {
+      if (!ENABLE_STAFF_CHAT || isLocked) return;
+      const people = chatDirectory.filter(person => person.staff_id !== currentAuthStaffId);
+      openModal(`
+        <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Private Message</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
+        <label class="block text-xs font-bold" for="chatDirectPerson">Active staff member</label>
+        <select id="chatDirectPerson" class="w-full rounded-lg border p-2 text-sm">${people.map(person => `<option value="${esc(person.staff_id)}">${esc(person.display_name)}</option>`).join('')}</select>
+        <button type="button" onclick="startChatDirect()" ${people.length ? '' : 'disabled'} class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white disabled:opacity-40">Open Conversation</button>
+      `);
+    }
+
+    async function startChatDirect() {
+      const person = document.getElementById('chatDirectPerson')?.value;
+      if (!person) { showToast('Choose an active staff member.'); return; }
+      await runChatModalAction('chat_start_direct', { p_other_staff_id: person }, true);
+    }
+
+    function openChatCreateModal() {
+      if (!ENABLE_STAFF_CHAT || isLocked || !isSuperuser()) return;
+      openModal(`
+        <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Create Chat Space</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
+        <label class="block text-xs font-bold" for="chatSpaceName">Space name</label>
+        <input id="chatSpaceName" maxlength="60" class="w-full rounded-lg border p-2 text-sm" />
+        <label class="block text-xs font-bold" for="chatSpaceEmoji">Emoji</label>
+        <input id="chatSpaceEmoji" maxlength="32" value="💬" class="w-full rounded-lg border p-2 text-sm" />
+        <p class="text-xs font-bold">Automatic updates (optional)</p>
+        <label class="block text-sm"><input id="chatCreateRoomLinked" type="checkbox" /> Link room board</label>
+        <label class="block text-sm"><input id="chatCreateMaintLinked" type="checkbox" /> Link maintenance</label>
+        <p class="text-xs font-bold">Add members</p><p class="text-xs text-slate-500">You are included automatically.</p>
+        ${chatMemberChoices([currentAuthStaffId])}
+        <button type="button" onclick="createChatSpace()" class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white">Create Space</button>
+      `);
+    }
+
+    async function createChatSpace() {
+      const name = document.getElementById('chatSpaceName')?.value.trim();
+      const emoji = document.getElementById('chatSpaceEmoji')?.value.trim();
+      if (!name || !emoji) { showToast('Enter a space name and emoji.'); return; }
+      await runChatModalAction('chat_create_space_with_activity', {
+        p_name: name, p_emoji: emoji, p_members: selectedChatMembers(),
+        p_room_linked: document.getElementById('chatCreateRoomLinked').checked,
+        p_maintenance_linked: document.getElementById('chatCreateMaintLinked').checked
+      }, true);
+    }
+
+    function openChatMembersModal() {
+      const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
+      if (!ENABLE_STAFF_CHAT || isLocked || !isSuperuser() || selected?.kind !== 'space') return;
+      const existing = chatMembers.filter(member => member.conversation_id === chatSelectedId).map(member => member.staff_id);
+      openModal(`
+        <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Add Space Members</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
+        <input id="chatMembersConversationId" type="hidden" value="${esc(selected.id)}" />
+        <p class="text-xs text-slate-500">New members can see the retained chat history.</p>
+        ${chatMemberChoices(existing)}
+        <button type="button" onclick="addChatMembers()" class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white">Add Members</button>
+      `);
+    }
+
+    async function addChatMembers() {
+      const members = selectedChatMembers();
+      if (!members.length) { showToast('Select at least one member.'); return; }
+      await runChatModalAction('chat_add_members', { p_conversation_id: document.getElementById('chatMembersConversationId').value, p_members: members });
+    }
+
+    async function runChatModalAction(name, args, selectResult = false) {
+      const client = initStaffAuthClient();
+      if (!client || isLocked) { showToast('Sign in to use chat.'); return; }
+      const generation = chatGeneration, panel = document.getElementById('modalPanel');
+      const buttons = Array.from(panel.querySelectorAll('button'));
+      buttons.forEach(button => { button.disabled = true; });
+      try {
+        const { data, error } = await client.rpc(name, args);
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked) return;
+        if (selectResult) {
+          if (chatSelectedId) chatDrafts.set(chatSelectedId, document.getElementById('chatMessageInput').value);
+          chatSelectedId = data;
+          chatMessageSignature = '';
+          document.getElementById('chatMessageInput').value = chatDrafts.get(data) || '';
+        }
+        closeModal(); await refreshChat();
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked) showToast(`Chat request failed: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        buttons.forEach(button => { button.disabled = false; });
+      }
+    }
+
+    async function openChatActivityModal() {
+      const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
+      if (!ENABLE_STAFF_CHAT || isLocked || !isSuperuser() || selected?.kind !== 'space') return;
+      const generation = chatGeneration, conversationId = chatSelectedId;
+      openModal('<p id="chatActivityLoading" class="text-sm">Loading activity settings…</p>');
+      const loading = document.getElementById('chatActivityLoading');
+      try {
+        const { data, error } = await initStaffAuthClient().from('chat_activity_settings').select('*').eq('conversation_id', conversationId).maybeSingle();
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked || document.getElementById('chatActivityLoading') !== loading) return;
+        const checked = value => value ? 'checked' : '';
+        const disabledFlags = data?.disabled_room_flags || [];
+        const roomFlags = [...new Set([...INSPECTOR_TURNOVER_STATUSES, ...FRONT_DESK_TURNOVER_STATUSES,
+          ...CLEANER_TURNOVER_STATUSES, ...SUPPORT_STATUSES, ...STAYOVER_STATUSES,
+          'OOO', 'V/C', 'V/I', 'O/C', 'O/D', 'REJECTED', 'Clear status', ...disabledFlags])];
+        openModal(`
+          <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Space Activity</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
+          <input id="chatActivityConversationId" type="hidden" value="${esc(conversationId)}" />
+          <p class="text-xs text-slate-500">Link this space to receive selected automatic updates.</p>
+          <label class="block text-sm"><input id="activityRoomLinked" type="checkbox" ${checked(data?.room_linked)} /> Link room board</label>
+          <label class="block pl-5 text-sm"><input id="activityRoomStatus" type="checkbox" ${checked(data?.room_status_enabled ?? true)} /> Room status changes</label>
+          <div class="max-h-36 overflow-y-auto pl-7 grid grid-cols-2 gap-1">
+            ${roomFlags.map(flag => `<label class="text-xs"><input class="activity-room-flag" type="checkbox" value="${esc(flag)}" ${checked(!disabledFlags.includes(flag))} /> ${esc(flag)}</label>`).join('')}
+          </div>
+          <p class="pl-5 text-xs text-slate-500">New status types are enabled by default.</p>
+          <label class="block text-sm"><input id="activityMaintLinked" type="checkbox" ${checked(data?.maintenance_linked)} /> Link maintenance</label>
+          <label class="block pl-5 text-sm"><input id="activityMaintCreated" type="checkbox" ${checked(data?.maintenance_created_enabled ?? true)} /> Ticket creation</label>
+          <label class="block pl-5 text-sm"><input id="activityMaintEdited" type="checkbox" ${checked(data?.maintenance_edited_enabled ?? true)} /> Ticket edits</label>
+          <label class="block pl-5 text-sm"><input id="activityMaintCompleted" type="checkbox" ${checked(data?.maintenance_completed_enabled ?? true)} /> Ticket completion</label>
+          <button type="button" onclick="saveChatActivity()" class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white">Save Activity Settings</button>
+        `);
+      } catch (error) {
+        if (generation === chatGeneration && document.getElementById('chatActivityLoading') === loading) {
+          closeModal(); showToast(`Could not load activity settings: ${error?.message || 'Check your connection.'}`);
+        }
+      }
+    }
+
+    async function saveChatActivity() {
+      await runChatModalAction('chat_configure_activity', {
+        p_conversation_id: document.getElementById('chatActivityConversationId').value,
+        p_room_linked: document.getElementById('activityRoomLinked').checked,
+        p_room_status_enabled: document.getElementById('activityRoomStatus').checked,
+        p_maintenance_linked: document.getElementById('activityMaintLinked').checked,
+        p_maintenance_created_enabled: document.getElementById('activityMaintCreated').checked,
+        p_maintenance_edited_enabled: document.getElementById('activityMaintEdited').checked,
+        p_maintenance_completed_enabled: document.getElementById('activityMaintCompleted').checked,
+        p_disabled_room_flags: Array.from(document.querySelectorAll('#modalPanel .activity-room-flag:not(:checked)')).map(input => input.value)
+      });
+    }
+
+    window.addEventListener('resize', renderChatShell);
 
     function isUserActivelyTypingInput() {
       const active = document.activeElement;
@@ -1424,7 +1966,7 @@
     document.addEventListener('visibilitychange', () => {
       if (isLocked) return;
       if (document.visibilityState === 'hidden') unsubscribeAllChannels();
-      else if (document.visibilityState === 'visible') syncActiveViewAndSubscription();
+      else if (document.visibilityState === 'visible') { syncActiveViewAndSubscription(); refreshStaffNotifications(); refreshChat(); }
     });
     window.addEventListener('pagehide', () => { unsubscribeAllChannels(); });
 function getActiveUsers() { const a = state.users.filter(u => u.active !== false); return a.length ? a : state.users; }
@@ -1483,7 +2025,10 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function lockBoard() {
       isLocked = true; maintLocationFilterKey = null;
+      stopStaffNotifications();
+      stopChat();
       unsubscribeAllChannels(); closeModal(); expandedIds.clear(); expandedMaintIds.clear();
+      renderLockScreen();
       const authError = currentAuthStaffId ? await clearStaffAuthSession() : null;
       if (authError) showToast(`Could not sign out of the staff login: ${authError.message}`);
     }
@@ -1627,6 +2172,8 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         state.activeTab = 'dashboard'; state.workspaceMode = 'hub';
       }
       persistLocal(); render(); syncActiveViewAndSubscription(true);
+      startStaffNotifications();
+      startChat();
       showToast(`Signed in as ${chosen.name} (${chosen.role})`);
     }
 
@@ -1694,6 +2241,282 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (theme === 'rose') return 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-700';
       if (theme === 'teal') return 'bg-teal-600 hover:bg-teal-500 text-white border border-teal-700';
       return 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-700';
+    }
+
+    async function getMySettingsProfile(client) {
+      const { data: sessionData, error: sessionError } = await client.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!sessionData.session?.user) throw new Error('Your session expired. Sign in again.');
+      const { data: profile, error } = await client.from('staff_auth_profiles')
+        .select('staff_id, auth_user_id, username, first_name, last_name, contact_email, phone, active, must_change_password')
+        .eq('auth_user_id', sessionData.session.user.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!profile || profile.staff_id !== currentAuthStaffId || profile.active !== true || profile.must_change_password) {
+        throw new Error('An active staff login is required. Sign in again.');
+      }
+      return profile;
+    }
+
+    function setUserSettingsNotice(message, success = false) {
+      const notice = document.getElementById('userSettingsNotice');
+      if (!notice) return;
+      notice.textContent = message;
+      notice.className = `text-xs ${success ? 'text-emerald-700' : 'text-red-700'}`;
+    }
+
+    async function openUserSettings() {
+      const client = initStaffAuthClient();
+      if (!client || !currentAuthStaffId || isLocked) {
+        showToast('Sign in with your staff account to open settings.');
+        return;
+      }
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2">
+          <h3 class="font-bold text-base">User Settings</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close settings">&times;</button>
+        </div>
+        <p id="userSettingsLoading" class="py-6 text-center text-sm text-slate-500">Loading settings...</p>
+      `);
+      const loading = document.getElementById('userSettingsLoading');
+      try {
+        const profile = await getMySettingsProfile(client);
+        if (document.getElementById('userSettingsLoading') !== loading || isLocked) return;
+        openModal(`
+          <div class="flex items-center justify-between border-b pb-2">
+            <h3 class="font-bold text-base">User Settings</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close settings">&times;</button>
+          </div>
+          <div class="space-y-4">
+            <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+              <p class="text-xs text-slate-600"><strong>Name:</strong> ${esc(profile.first_name)} ${esc(profile.last_name)}</p>
+              <p class="text-xs text-slate-600"><strong>Username:</strong> ${esc(profile.username)}</p>
+              <p class="text-[11px] text-slate-500">Contact a Superuser for account help.</p>
+            </div>
+            <form onsubmit="event.preventDefault();saveMyContact();" class="space-y-2">
+              <h4 class="text-sm font-bold text-slate-900">Contact details</h4>
+              <label for="settingsContactEmail" class="block text-xs font-semibold text-slate-700">Email (optional)</label>
+              <input id="settingsContactEmail" type="email" maxlength="254" value="${esc(profile.contact_email || '')}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <label for="settingsContactPhone" class="block text-xs font-semibold text-slate-700">Phone (optional)</label>
+              <input id="settingsContactPhone" type="tel" maxlength="60" value="${esc(profile.phone || '')}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <button id="saveMyContactButton" type="submit" class="w-full py-2 rounded-xl bg-sky-600 text-white text-xs font-bold">Save Contact Details</button>
+            </form>
+            <form onsubmit="event.preventDefault();changeMyPassword();" class="space-y-2 border-t pt-3">
+              <h4 class="text-sm font-bold text-slate-900">Change password</h4>
+              <p class="text-[11px] text-slate-600">Use at least 8 characters, including an uppercase letter, a number, and a special character.</p>
+              <input id="settingsCurrentPassword" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <input id="settingsNewPassword" type="password" autocomplete="new-password" placeholder="New password" aria-label="New password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <input id="settingsConfirmPassword" type="password" autocomplete="new-password" placeholder="Confirm new password" aria-label="Confirm new password" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+              <button id="changeMyPasswordButton" type="submit" class="w-full py-2 rounded-xl bg-slate-800 text-white text-xs font-bold">Change Password</button>
+            </form>
+            ${ENABLE_DEVICE_PUSH ? `
+              <div class="space-y-2 border-t pt-3">
+                <h4 class="text-sm font-bold text-slate-900">Device notifications</h4>
+                <p class="text-xs text-slate-600">Notifications stay on after sign-out and do not show message contents.</p>
+                <p id="devicePushStatus" class="text-xs text-slate-600" role="status">Checking this device…</p>
+                <div class="flex gap-2">
+                  <button id="enableDevicePushButton" type="button" onclick="enableDevicePush()" class="flex-1 rounded-xl bg-sky-700 py-2 text-xs font-bold text-white disabled:opacity-40">Enable</button>
+                  <button id="disableDevicePushButton" type="button" onclick="disableDevicePush()" class="flex-1 rounded-xl border border-slate-300 py-2 text-xs font-bold disabled:opacity-40">Disable</button>
+                </div>
+              </div>` : ''}
+            <p id="userSettingsNotice" class="hidden text-xs" role="status" aria-live="polite"></p>
+            <button type="button" onclick="lockBoard()" class="w-full py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold">Sign Out</button>
+          </div>
+        `);
+        if (ENABLE_DEVICE_PUSH) refreshDevicePushSettings();
+      } catch (error) {
+        if (document.getElementById('userSettingsLoading') !== loading) return;
+        closeModal();
+        showToast(`Could not load settings: ${typeof error?.message === 'string' ? error.message : 'Account request failed.'}`);
+      }
+    }
+
+    function devicePushSupported() {
+      return window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    }
+
+    function devicePushPublicKeyBytes() {
+      if (!/^[A-Za-z0-9_-]{87}$/.test(PUSH_VAPID_PUBLIC_KEY)) throw new Error('Device notifications are not configured yet.');
+      const base64 = PUSH_VAPID_PUBLIC_KEY.replace(/-/g, '+').replace(/_/g, '/') + '=';
+      const raw = atob(base64);
+      return Uint8Array.from(raw, character => character.charCodeAt(0));
+    }
+
+    async function refreshDevicePushSettings() {
+      const status = document.getElementById('devicePushStatus');
+      const enable = document.getElementById('enableDevicePushButton');
+      const disable = document.getElementById('disableDevicePushButton');
+      if (!status || !enable || !disable) return;
+      enable.disabled = true; disable.disabled = true;
+      if (!devicePushSupported()) {
+        status.textContent = 'Device notifications require a supported browser and HTTPS. On iPhone, add Finial Ops to your Home Screen first.';
+        return;
+      }
+      if (!PUSH_VAPID_PUBLIC_KEY) { status.textContent = 'Device notifications are not configured yet.'; return; }
+      try {
+        const registration = await navigator.serviceWorker.getRegistration('./');
+        const subscription = registration ? await registration.pushManager.getSubscription() : null;
+        const client = initStaffAuthClient();
+        if (!client) throw new Error('Staff authentication is unavailable.');
+        let owned = false;
+        if (subscription) {
+          const result = await client.rpc('my_push_subscription_enabled', { p_endpoint: subscription.endpoint });
+          if (result.error) throw result.error;
+          owned = result.data === true;
+        }
+        if (document.getElementById('devicePushStatus') !== status || isLocked) return;
+        status.textContent = Notification.permission === 'denied' ? 'Notifications are blocked in this device’s browser settings.'
+          : owned ? 'Device notifications are enabled for your account.'
+          : subscription ? 'This device is not currently registered to your account. Enabling will switch it to you.'
+          : 'Device notifications are off on this device.';
+        enable.disabled = Notification.permission === 'denied' || owned;
+        disable.disabled = !owned;
+      } catch (error) {
+        if (document.getElementById('devicePushStatus') !== status) return;
+        status.textContent = `Could not check device notifications: ${error?.message || 'Check your connection.'}`;
+      }
+    }
+
+    async function enableDevicePush() {
+      if (!ENABLE_DEVICE_PUSH || isLocked || !currentAuthStaffId) return;
+      const staffId = currentAuthStaffId, generation = notificationGeneration;
+      const button = document.getElementById('enableDevicePushButton');
+      if (button) button.disabled = true;
+      let subscription = null, created = false;
+      try {
+        if (!devicePushSupported()) throw new Error('Device notifications are not supported here. On iPhone, open the Home Screen app.');
+        const key = devicePushPublicKeyBytes();
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') throw new Error('Notification permission was not granted.');
+        const registration = await navigator.serviceWorker.register('./finial-push-worker.js', { scope: './' });
+        await navigator.serviceWorker.ready;
+        subscription = await registration.pushManager.getSubscription();
+        if (subscription) {
+          const currentKey = subscription.options.applicationServerKey;
+          if (!currentKey || !new Uint8Array(currentKey).every((byte, index) => byte === key[index]) || currentKey.byteLength !== key.length) {
+            throw new Error('This device has a subscription using another push key. Remove the old subscription before enabling.');
+          }
+        } else {
+          subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+          created = true;
+        }
+        const serialized = subscription.toJSON();
+        if (!serialized.endpoint || !serialized.keys?.p256dh || !serialized.keys?.auth) throw new Error('The browser returned an incomplete subscription.');
+        const client = initStaffAuthClient();
+        if (!client || isLocked || currentAuthStaffId !== staffId || generation !== notificationGeneration) {
+          throw new Error('The signed-in account changed. Enable notifications again.');
+        }
+        const { error } = await client.rpc('register_my_push_subscription', {
+          p_endpoint: serialized.endpoint, p_p256dh: serialized.keys.p256dh, p_auth_secret: serialized.keys.auth
+        });
+        if (error) throw error;
+        if (generation === notificationGeneration && !isLocked) showToast('Device notifications enabled.');
+      } catch (error) {
+        let cleanupError = '';
+        if (created && subscription) {
+          try { if (!await subscription.unsubscribe()) cleanupError = ' The browser subscription could not be removed.'; }
+          catch { cleanupError = ' The browser subscription could not be removed.'; }
+        }
+        if (generation === notificationGeneration && !isLocked) showToast(`Could not enable device notifications: ${error?.message || 'Check your connection.'}${cleanupError}`);
+      } finally {
+        if (!isLocked) await refreshDevicePushSettings();
+      }
+    }
+
+    async function disableDevicePush() {
+      if (!ENABLE_DEVICE_PUSH || isLocked || !currentAuthStaffId || !devicePushSupported()) return;
+      const staffId = currentAuthStaffId, generation = notificationGeneration;
+      const button = document.getElementById('disableDevicePushButton');
+      if (button) button.disabled = true;
+      try {
+        const registration = await navigator.serviceWorker.getRegistration('./');
+        const subscription = registration ? await registration.pushManager.getSubscription() : null;
+        if (!subscription) throw new Error('There is no browser subscription on this device.');
+        const client = initStaffAuthClient();
+        if (!client) throw new Error('Staff authentication is unavailable.');
+        const owned = await client.rpc('my_push_subscription_enabled', { p_endpoint: subscription.endpoint });
+        if (owned.error) throw owned.error;
+        if (!owned.data) throw new Error('This device is registered to another account.');
+        if (isLocked || currentAuthStaffId !== staffId || generation !== notificationGeneration) {
+          throw new Error('The signed-in account changed. Try again.');
+        }
+        const { error } = await client.rpc('unregister_my_push_subscription', { p_endpoint: subscription.endpoint });
+        if (error) throw error;
+        if (isLocked || currentAuthStaffId !== staffId || generation !== notificationGeneration) {
+          throw new Error('The signed-in account changed. Check device notification settings again.');
+        }
+        if (!await subscription.unsubscribe()) throw new Error('Notifications were removed from your account, but the browser subscription could not be removed.');
+        if (generation === notificationGeneration && !isLocked) showToast('Device notifications disabled.');
+      } catch (error) {
+        if (generation === notificationGeneration && !isLocked) showToast(`Could not disable device notifications: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (!isLocked) await refreshDevicePushSettings();
+      }
+    }
+
+    async function saveMyContact() {
+      const client = initStaffAuthClient();
+      const button = document.getElementById('saveMyContactButton');
+      const email = document.getElementById('settingsContactEmail')?.value.trim() || '';
+      const phone = document.getElementById('settingsContactPhone')?.value.trim() || '';
+      if (!client || !currentAuthStaffId || isLocked) { setUserSettingsNotice('Sign in again before saving.'); return; }
+      if (email.length > 254 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        setUserSettingsNotice('Enter a valid contact email address or leave it blank.');
+        return;
+      }
+      if (phone.length > 60) { setUserSettingsNotice('Phone number must be 60 characters or fewer.'); return; }
+      if (button) button.disabled = true;
+      try {
+        const { error } = await client.rpc('update_my_staff_contact', { p_email: email, p_phone: phone });
+        if (error) throw error;
+        setUserSettingsNotice('Contact details saved.', true);
+      } catch (error) {
+        setUserSettingsNotice(`Could not save contact details: ${typeof error?.message === 'string' ? error.message : 'Account request failed.'}`);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    async function changeMyPassword() {
+      const client = initStaffAuthClient();
+      const button = document.getElementById('changeMyPasswordButton');
+      const currentInput = document.getElementById('settingsCurrentPassword');
+      const newInput = document.getElementById('settingsNewPassword');
+      const confirmInput = document.getElementById('settingsConfirmPassword');
+      const currentPassword = currentInput?.value || '';
+      const newPassword = newInput?.value || '';
+      if (!client || !currentAuthStaffId || isLocked) { setUserSettingsNotice('Sign in again before changing your password.'); return; }
+      if (!currentPassword) { setUserSettingsNotice('Enter your current password.'); return; }
+      if (!isValidStaffPassword(newPassword)) {
+        setUserSettingsNotice('New password must be at least 8 characters and include an uppercase letter, a number, and a special character.');
+        return;
+      }
+      if (newPassword !== (confirmInput?.value || '')) { setUserSettingsNotice('The new passwords do not match.'); return; }
+      if (button) button.disabled = true;
+      try {
+        const profile = await getMySettingsProfile(client);
+        const verificationClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+          auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
+        });
+        const { data, error } = await verificationClient.auth.signInWithPassword({
+          email: `${profile.username}@staff.finialops.invalid`,
+          password: currentPassword
+        });
+        if (error || !data.user || data.user.id !== profile.auth_user_id) {
+          throw new Error('Current password was not accepted.');
+        }
+        await getMySettingsProfile(verificationClient);
+        const { error: updateError } = await verificationClient.auth.updateUser({ password: newPassword });
+        if (updateError) throw updateError;
+        setUserSettingsNotice('Password changed.', true);
+      } catch (error) {
+        setUserSettingsNotice(`Could not change password: ${typeof error?.message === 'string' ? error.message : 'Account request failed.'}`);
+      } finally {
+        if (currentInput) currentInput.value = '';
+        if (newInput) newInput.value = '';
+        if (confirmInput) confirmInput.value = '';
+        if (button) button.disabled = false;
+      }
     }
 
     function openMyLinksModal() {
@@ -2072,13 +2895,13 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       setTab('dashboard');
     }
 
-    function hasEffectivePriority(a) {
-      const room = getRoom(a.roomId), roomDefault = Boolean(a.sectionType === 'Turnover' && room?.priorityRoom);
+    function hasEffectivePriority(a, priorityRoomOverride = undefined) {
+      const room = getRoom(a.roomId), roomDefault = Boolean(a.sectionType === 'Turnover' && (priorityRoomOverride ?? room?.priorityRoom));
       if (a.deepClean && !a.priority && roomDefault) return false;
       return Boolean(a.priority || roomDefault);
     }
     function isPriorityRush(a) { return Boolean(hasEffectivePriority(a) && a.sectionType === 'Turnover' && !isHeldRoom(a) && a.status !== 'V/I' && !a.inspectorCompleted); }
-    function isTurnoverOrangeHighlight(a) { return Boolean(a.sectionType === 'Turnover' && (hasEffectivePriority(a) || a.vip) && !isHeldRoom(a) && a.status !== 'V/I' && !a.inspectorCompleted); }
+    function isTurnoverOrangeHighlight(a, priorityRoomOverride = undefined) { return Boolean(a.sectionType === 'Turnover' && (hasEffectivePriority(a, priorityRoomOverride) || a.vip) && !isHeldRoom(a) && a.status !== 'V/I' && !a.inspectorCompleted); }
     function isDeepCleanPinkHighlight(a) { return Boolean(a.deepClean && !a.priority && !a.vip); }
     function isTurnoverProgressYellowHighlight(a) { return Boolean(a.sectionType === 'Turnover' && ['V/D', 'Stripped'].includes(a.status) && !a.inspectorCompleted); }
     function isAwaitingInspection(a) { return a.sectionType === 'Turnover' && (a.status === 'V/C' || a.status === 'ARC') && !a.inspectorCompleted; }
@@ -2135,10 +2958,12 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function patchAssignmentRow(a, fields) {
       persistLocal();
-      const client = initSupabaseClient();
+      const client = ENABLE_STAFF_CHAT ? initStaffAuthClient() : initSupabaseClient();
+      if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to save room updates.'); return false; }
       if (!client) return true;
       const { data, error } = await client.from('assignments').update(fields).eq('id', a.id).select('updated_at').maybeSingle();
       if (error) { syncStatus = 'error'; updateSyncIndicator(); showToast('Save failed — check connection'); return false; }
+      if (ENABLE_STAFF_CHAT && !data) { syncStatus = 'error'; updateSyncIndicator(); showToast('Room update was not saved; check your access.'); return false; }
       if (data?.updated_at) {
         a.updatedAt = data.updated_at;
         state.lastAssignmentsSync = maxIsoTimestamp(state.lastAssignmentsSync, data.updated_at);
@@ -2150,8 +2975,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     async function clearDay() {
       if (!canManageBoardAssignments()) return;
       if (!confirm('Clear Day? This will unassign all rooms and tasks and reset statuses for a fresh day.')) return;
-      const client = initSupabaseClient();
+      const client = initStaffAuthClient();
       if (client) {
+        if (!currentAuthStaffId) { showToast('Sign in to clear the day.'); return; }
         const { data: newEpoch, error } = await client.rpc('clear_board_day');
         if (error) { showToast('Could not clear day on server'); return; }
         state.boardEpoch = Number(newEpoch) || (Number(state.boardEpoch) + 1);
@@ -2279,6 +3105,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     async function saveStaffMember(existingId) {
       if (!isSuperuser()) return;
       const client = initSupabaseClient();
+      if (ENABLE_SECURE_STAFF_WRITES && !client) { showToast('Staff changes require a connection.'); return; }
       const name = document.getElementById('staffNameInput')?.value.trim();
       const role = document.getElementById('staffRoleSelect')?.value || 'Cleaner';
       const active = Boolean(document.getElementById('staffActiveChk')?.checked);
@@ -2375,7 +3202,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           }
         }
         if (client) {
-          const { data, error } = await client.from('staff').update({ name, role: nextRole, active }).eq('id', existingId).select('updated_at').single();
+          const { data, error } = await writeStaffOnServer(client, 'update', existingId, { name, role: nextRole, active });
           if (error) {
             console.error('Failed to update staff member:', error);
             showToast(`${updateLoginRequested ? 'Login details were saved, but the staff record update failed' : 'Failed to update staff member'}: ${error.message || error.code || 'Database request failed.'}`);
@@ -2429,7 +3256,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       } else {
         const newStaff = { id: uid('u'), name, role: STAFF_ROLES.includes(role) ? role : 'Cleaner', active };
         if (client) {
-          const { data, error } = await client.from('staff').insert({ ...newStaff, pin: '' }).select('updated_at').single();
+          const { data, error } = await writeStaffOnServer(client, 'create', newStaff.id, { name: newStaff.name, role: newStaff.role, active: newStaff.active });
           if (error) {
             console.error('Failed to add staff member:', error);
             showToast(`Failed to add staff member: ${error.message || error.code || 'Database request failed.'}`);
@@ -2467,13 +3294,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     async function toggleStaffActive(userId) {
       if (!isSuperuser()) return;
       const client = initSupabaseClient(), target = getUser(userId);
+      if (ENABLE_SECURE_STAFF_WRITES && !client) { showToast('Staff changes require a connection.'); return; }
       if (!target) return;
       const curActive = target.active !== false;
       if (curActive && state.users.filter(u => u.active !== false).length <= 1) { alert('At least one active staff member must remain on the roster.'); return; }
       const nextActive = !curActive;
       if (client) {
-        const { data, error } = await client.from('staff').update({ active: nextActive }).eq('id', userId).select('updated_at').single();
-        if (error) { showToast('Failed to update staff status'); return; }
+        const { data, error } = await writeStaffOnServer(client, 'update', userId, { active: nextActive });
+        if (error) { showToast(`Failed to update staff status: ${error.message || 'Database request failed.'}`); return; }
         if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
       }
       target.active = nextActive;
@@ -2491,6 +3319,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     async function deleteStaffMember(userId) {
       if (!isSuperuser()) return;
       const client = initSupabaseClient(), target = getUser(userId);
+      if (ENABLE_SECURE_STAFF_WRITES && !client) { showToast('Staff changes require a connection.'); return; }
       if (!target) return;
       if (target.active !== false && state.users.filter(u => u.active !== false).length <= 1) { alert('Cannot remove the last active user.'); return; }
       const hasHistory = state.assignments.some(a => a.assignedTo === userId || a.cleanedBy === target.name || a.inspectedBy === target.name)
@@ -2501,13 +3330,12 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
       if (!confirm(`Remove ${target.name} from the staff roster?`)) return;
       if (client) {
-        const { data, error } = await client.from('staff').update({ deleted_at: new Date().toISOString(), active: false }).eq('id', userId).select('updated_at').single();
-        if (error) { showToast('Failed to remove staff member'); return; }
+        const { data, error } = await writeStaffOnServer(client, 'remove', userId);
+        if (error) { showToast(`Failed to remove staff member: ${error.message || 'Database request failed.'}`); return; }
         if (data?.updated_at) state.lastStaffSync = maxIsoTimestamp(state.lastStaffSync, data.updated_at);
       }
       if (currentAuthStaffId === userId) {
-        const authError = await clearStaffAuthSession();
-        if (authError) showToast(`Could not clear the removed staff session: ${authError.message}`);
+        await lockBoard();
       }
       state.users = state.users.filter(u => u.id !== userId);
       state.standaloneTasks.forEach(t => { if (t.assignedTo === userId) t.assignedTo = null; });
@@ -4833,6 +5661,13 @@ function getMaintLocationKey(ticket) {
       return Math.max(0, Math.floor((todayUtc - dueUtc) / 86400000));
     }
 
+    function getMaintTicketCardTone(t, now = new Date()) {
+      if (t.status === 'Completed') return 'bg-emerald-50/60 border-emerald-200';
+      if (getRoutineTicketOverdueDays(t, now) > 0 || isMaintTicketUrgent(t)) return 'flash-red border-red-400';
+      if (isMaintTicketPaused(t)) return 'bg-blue-200 border-blue-400';
+      return 'bg-white border-slate-200';
+    }
+
     function compareMaintPendingTickets(a, b) {
       const priority = t => isMaintTicketUrgent(t) ? 0 : isMaintTicketDueToday(t) ? 1 : isMaintTicketPaused(t) ? 2 : 3;
       return priority(a) - priority(b) || Number(a.ticketNumber || 0) - Number(b.ticketNumber || 0);
@@ -5003,7 +5838,8 @@ function getMaintLocationKey(ticket) {
         notes: '', tasks: [], completion_note: '', parts_needed: '', paused_by: '', paused_at: null, completed_by: '', completed_at: null
       };
 
-      const client = initSupabaseClient();
+      const client = ENABLE_STAFF_CHAT ? initStaffAuthClient() : initSupabaseClient();
+      if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to create a maintenance ticket.'); return; }
       let createdTicket = mapMaintTicketFromDb({ ...insertPayload, ticket_number: 0, created_at: nowIso, updated_at: nowIso, deleted_at: null });
 
       if (client) {
@@ -5048,6 +5884,8 @@ function getMaintLocationKey(ticket) {
     }
 
     async function patchMaintTicket(ticketId, fields, toastMsg = '') {
+      const client = ENABLE_STAFF_CHAT ? initStaffAuthClient() : initSupabaseClient();
+      if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to save maintenance updates.'); return; }
       const idx = state.maintOpenTickets.findIndex(t => t.id === ticketId);
       const compIdx = state.maintCompletedTickets.findIndex(t => t.id === ticketId);
       const existing = idx >= 0 ? state.maintOpenTickets[idx] : (compIdx >= 0 ? state.maintCompletedTickets[compIdx] : null);
@@ -5093,10 +5931,9 @@ function getMaintLocationKey(ticket) {
       state.maintCompletedTickets = Array.from(compMap.values());
       persistLocal(); render();
 
-      const client = initSupabaseClient();
       if (client) {
         const { data, error } = await client.from('maintenance_tickets').update(fields).eq('id', ticketId).select('updated_at').maybeSingle();
-        if (error) {
+        if (error || (ENABLE_STAFF_CHAT && !data)) {
           const optimisticStillPresent = state.maintOpenTickets.some(t => t.id === ticketId && t === optimistic)
             || state.maintCompletedTickets.some(t => t.id === ticketId && t === optimistic);
           if (optimisticStillPresent) {
@@ -5410,11 +6247,7 @@ function getMaintLocationKey(ticket) {
       const canPause = canPauseMaintTicket(user), canEditDue = canEditMaintDueDate(user), canDelete = canDeleteMaintTicket(user);
       const pauseDisabled = isPastDue && !paused;
 
-      let cardTone = 'bg-white border-slate-200';
-      if (isComp) cardTone = 'bg-emerald-50/60 border-emerald-200';
-      else if (isPastDue) cardTone = 'flash-red border-red-400';
-      else if (urgent) cardTone = 'flash-red border-red-400';
-      else if (paused) cardTone = 'bg-blue-200 border-blue-400';
+      const cardTone = getMaintTicketCardTone(t);
       const dueToday = !isComp && isMaintTicketDueToday(t);
 
       return `
@@ -5845,6 +6678,7 @@ function getMaintLocationKey(ticket) {
                 <button type="button" onclick="openMyLinksModal()" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-900 text-xs font-extrabold">
                   My Links${customCount ? ` (${DEFAULT_SHARED_LINKS.length + customCount})` : ''}
                 </button>
+                <button type="button" onclick="openUserSettings()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold">Settings</button>
               </div>
             </div>
           </div>
@@ -5904,7 +6738,7 @@ function getMaintLocationKey(ticket) {
       renderMaintLocationOverlay();
     }
 
-    function getCompactRoomLineStyle(a, emphasizeDeepClean = false) {
+    function getCompactRoomLineStyle(a, emphasizeDeepClean = false, priorityRoomOverride = undefined) {
       const isTurn = a.sectionType === 'Turnover';
       const displayStatus = !isTurn && a.status === 'DUE' ? 'O/D' : (a.status || (isTurn ? 'V/D' : 'O/D'));
       const lcoBadge = a.status === 'LCO' ? (a.lcoTime ? `LCO ${a.lcoTime}` : 'LCO') : '';
@@ -5928,7 +6762,7 @@ function getMaintLocationKey(ticket) {
         if (a.status === 'ARC') return { lineClass: 'flash-light-blue border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'ARC' };
         return { lineClass: 'flash-light-green border-green-400', badgeClass: 'bg-emerald-600 text-white', badgeText: a.status };
       }
-      if (isTurn && isTurnoverOrangeHighlight(a)) return { lineClass: 'bg-orange-100 border-orange-400', badgeClass: 'bg-orange-600 text-white', badgeText: a.status || 'DUE' };
+      if (isTurn && isTurnoverOrangeHighlight(a, priorityRoomOverride)) return { lineClass: 'bg-orange-100 border-orange-400', badgeClass: 'bg-orange-600 text-white', badgeText: a.status || 'DUE' };
       if (isDeepCleanPinkHighlight(a)) return { lineClass: 'bg-pink-100 border-pink-300', badgeClass: 'bg-pink-600 text-white', badgeText: a.status || (isTurn ? 'DUE' : 'O/D') };
       if (isTurn && a.status === 'Bed/s Made' && !a.inspectorCompleted) return { lineClass: 'bg-blue-200 border-blue-400', badgeClass: 'bg-blue-700 text-white', badgeText: 'Bed/s Made' };
       if (isTurn && isTurnoverProgressYellowHighlight(a)) return { lineClass: 'bg-yellow-200 border-yellow-400', badgeClass: 'bg-amber-600 text-white', badgeText: a.status };
