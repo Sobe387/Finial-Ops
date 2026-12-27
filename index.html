@@ -480,6 +480,9 @@
     let chatDrafts = new Map();
     let chatSending = false;
     let chatImages = new Map();
+    let maintTicketImages = new Map();
+    let maintImageRequests = new Map();
+    let maintImageUploads = new Set();
     let collaborationChannel = null;
     let collaborationRefreshTimer = null;
     let pendingStaffAuthProfile = null;
@@ -700,6 +703,7 @@
       const ticket = (state.maintOpenTickets || []).find(item => item.id === id && item.assignedTo === currentAuthStaffId && item.status !== 'Completed');
       if (!ticket) { showToast('Ticket is not available in your assigned tickets.'); return; }
       expandedMaintIds.add(id);
+      loadMaintTicketImages(id);
       render();
       document.getElementById(`maint-ticket-${id}`)?.scrollIntoView({ block: 'center' });
       try {
@@ -757,6 +761,9 @@
       chatMessageSignature = '';
       chatDrafts.clear();
       chatImages.clear();
+      maintTicketImages.clear();
+      maintImageRequests.clear();
+      maintImageUploads.clear();
       chatSending = false;
       document.getElementById('chatMessageInput').value = '';
       document.getElementById('chatMessages').innerHTML = '';
@@ -968,7 +975,7 @@
       }
     }
 
-    async function compressChatImage(file) {
+    async function compressImage(file) {
       if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type) || file.size > 20 * 1024 * 1024) {
         throw new Error('Choose a JPEG, PNG, GIF or WebP image under 20 MB.');
       }
@@ -1010,7 +1017,7 @@
       const conversationId = chatSelectedId, generation = chatGeneration;
       chatSending = true; renderChatConversations();
       try {
-        const image = await compressChatImage(file);
+        const image = await compressImage(file);
         if (generation !== chatGeneration || isLocked) return;
         const { error } = await client.rpc('chat_send_image', { p_conversation_id: conversationId, p_image_data: image });
         if (error) throw error;
@@ -1772,6 +1779,7 @@
           const compMap = new Map((state.maintCompletedTickets || []).map(t => [t.id, t]));
           for (const t of mapped) {
             if (t.deletedAt) {
+              forgetMaintTicketImages(t.id);
               openMap.delete(t.id);
               compMap.delete(t.id);
             } else if (t.status === 'Completed') {
@@ -1830,7 +1838,10 @@
         if (canDelta) {
           const compMap = new Map((state.maintCompletedTickets || []).map(t => [t.id, t]));
           for (const t of mapped) {
-            if (t.deletedAt || t.status !== 'Completed') compMap.delete(t.id);
+            if (t.deletedAt || t.status !== 'Completed') {
+              if (t.deletedAt) forgetMaintTicketImages(t.id);
+              compMap.delete(t.id);
+            }
             else compMap.set(t.id, t);
           }
           state.maintCompletedTickets = Array.from(compMap.values());
@@ -1956,6 +1967,7 @@
       if (event.eventType === 'DELETE') {
         const oldId = event.old?.id;
         if (oldId) {
+          forgetMaintTicketImages(oldId);
           state.maintOpenTickets = state.maintOpenTickets.filter(t => t.id !== oldId);
           state.maintCompletedTickets = state.maintCompletedTickets.filter(t => t.id !== oldId);
           persistLocal(); safeRenderFromRemote();
@@ -1975,6 +1987,7 @@
       const compMap = new Map((state.maintCompletedTickets || []).map(x => [x.id, x]));
 
       if (t.deletedAt) {
+        forgetMaintTicketImages(t.id);
         openMap.delete(t.id);
         compMap.delete(t.id);
       } else if (t.status === 'Completed') {
@@ -5878,6 +5891,109 @@ function getMaintLocationKey(ticket) {
         </button>`;
     }
 
+    function maintImagePicker(id) {
+      return `<div>
+        <span class="block text-xs font-semibold text-slate-700 mb-1">Optional image</span>
+        <input id="${id}" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden"
+          onchange="updateMaintImageSelection(this)" />
+        <button type="button" onclick="document.getElementById('${id}').click()" class="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">+ Image</button>
+        <button type="button" onclick="clearMaintImageSelection('${id}')" class="rounded-lg px-2 py-2 text-xs font-bold text-slate-600">Remove</button>
+        <span id="${id}Name" class="text-xs text-slate-600">No image selected</span>
+        <p class="text-[11px] text-slate-500">Images are compressed before saving. Up to 10 images per ticket.</p>
+      </div>`;
+    }
+
+    function updateMaintImageSelection(input) {
+      const label = document.getElementById(`${input.id}Name`);
+      if (label) label.textContent = input.files?.[0]?.name || 'No image selected';
+    }
+
+    function clearMaintImageSelection(id) {
+      const input = document.getElementById(id);
+      if (input) { input.value = ''; updateMaintImageSelection(input); }
+    }
+
+    function forgetMaintTicketImages(ticketId) {
+      maintImageRequests.set(ticketId, (maintImageRequests.get(ticketId) || 0) + 1);
+      maintTicketImages.delete(ticketId);
+    }
+
+    async function loadMaintTicketImages(ticketId) {
+      const client = initStaffAuthClient();
+      if (isLocked || !currentAuthStaffId) return;
+      if (!client) {
+        maintTicketImages.set(ticketId, { status: 'error', images: [], error: 'Authentication is unavailable.' });
+        safeRenderFromRemote();
+        return;
+      }
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      const request = (maintImageRequests.get(ticketId) || 0) + 1;
+      maintImageRequests.set(ticketId, request);
+      const cachedImages = maintTicketImages.get(ticketId)?.images || [];
+      maintTicketImages.set(ticketId, { status: 'loading', images: cachedImages });
+      try {
+        const { data, error } = await client.from('maintenance_ticket_images')
+          .select('id, phase, created_at').eq('ticket_id', ticketId)
+          .order('created_at', { ascending: true }).order('id', { ascending: true });
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || maintImageRequests.get(ticketId) !== request) return;
+        const byId = new Map(cachedImages.map(image => [image.id, image.image_data]));
+        const missingIds = (data || []).filter(image => !byId.has(image.id)).map(image => image.id);
+        if (missingIds.length) {
+          const result = await client.from('maintenance_ticket_images').select('id, image_data').in('id', missingIds);
+          if (result.error) throw result.error;
+          if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || maintImageRequests.get(ticketId) !== request) return;
+          (result.data || []).forEach(image => byId.set(image.id, image.image_data));
+        }
+        const images = (data || []).map(image => ({ ...image, image_data: byId.get(image.id) }));
+        if (images.some(image => !/^[A-Za-z0-9+/]+={0,2}$/.test(image.image_data || ''))) throw new Error('An image is unavailable or invalid.');
+        maintTicketImages.set(ticketId, { status: 'loaded', images });
+      } catch (error) {
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || maintImageRequests.get(ticketId) !== request) return;
+        console.error('Could not load ticket images:', error);
+        maintTicketImages.set(ticketId, { status: 'error', images: cachedImages, error: error?.message || 'Check your connection.' });
+      }
+      safeRenderFromRemote();
+    }
+
+    function renderMaintTicketImages(ticketId) {
+      const entry = maintTicketImages.get(ticketId);
+      if (!entry || entry.status === 'loading') return '<p class="text-slate-500">Loading images...</p>';
+      if (entry.status === 'error') return `<p class="text-red-700">Could not load images: ${esc(entry.error)}</p>
+        <button type="button" data-ticket-id="${esc(ticketId)}" onclick="loadMaintTicketImages(this.dataset.ticketId)" class="font-bold text-sky-700">Retry</button>`;
+      if (!entry.images.length) return '<p class="text-slate-500">No images yet.</p>';
+      const labels = { creation: 'Created', completion: 'Completed', update: 'Added' };
+      return `<div class="grid grid-cols-2 gap-2">${entry.images.map(image => `
+        <figure><img src="data:image/jpeg;base64,${esc(image.image_data)}" alt="Maintenance ticket image" loading="lazy"
+          class="w-full max-h-56 object-contain rounded-lg bg-white border border-slate-200" />
+          <figcaption class="text-[11px] text-slate-500">${esc(labels[image.phase] || 'Added')} ${esc(new Date(image.created_at).toLocaleString())}</figcaption></figure>`).join('')}</div>`;
+    }
+
+    async function addMaintTicketImage(input, ticketId) {
+      const file = input.files?.[0];
+      input.value = '';
+      if (!file || maintImageUploads.has(ticketId) || isLocked) return;
+      const client = initStaffAuthClient();
+      if (!client || !currentAuthStaffId) { showToast('Sign in to add a ticket image.'); return; }
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      maintImageUploads.add(ticketId);
+      try {
+        const image = await compressImage(file);
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        const { error } = await client.from('maintenance_ticket_images').insert({ ticket_id: ticketId, image_data: image, phase: 'update' });
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        await loadMaintTicketImages(ticketId);
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) showToast('Ticket image added.');
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) {
+          showToast(`Image not added: ${error?.message || 'Check your connection.'}`);
+        }
+      } finally {
+        if (generation === chatGeneration) maintImageUploads.delete(ticketId);
+      }
+    }
+
     function openCreateMaintTicketModal(prefillRoomId = null, prefillAssignmentId = null, isRoutineTicket = false) {
       const user = getCurrentUser();
       if (!canUseMaintenanceOps(user)) { showToast('Maintenance Ops is not available for your role.'); return; }
@@ -5924,6 +6040,7 @@ function getMaintLocationKey(ticket) {
             <textarea id="maintDescInput" rows="2" placeholder="Optional details, troubleshooting notes..."
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"></textarea>
           </div>
+          ${maintImagePicker('maintCreateImageInput')}
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label for="maintAssignSelect" class="block text-xs font-semibold text-slate-700 mb-1">Assign To</label>
@@ -5967,7 +6084,7 @@ function getMaintLocationKey(ticket) {
         </div>
         <div class="flex gap-2 pt-3 border-t">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
-          <button type="button" onclick="saveNewMaintTicket(${prefillAssignmentId ? `'${prefillAssignmentId}'` : 'null'}, ${isRoutineTicket})"
+          <button id="maintCreateSaveButton" type="button" onclick="saveNewMaintTicket(${prefillAssignmentId ? `'${prefillAssignmentId}'` : 'null'}, ${isRoutineTicket})"
             class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">Create Ticket</button>
         </div>
       `);
@@ -6028,47 +6145,65 @@ function getMaintLocationKey(ticket) {
 
       const client = ENABLE_STAFF_CHAT ? initStaffAuthClient() : initSupabaseClient();
       if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to create a maintenance ticket.'); return; }
-      let createdTicket = mapMaintTicketFromDb({ ...insertPayload, ticket_number: 0, created_at: nowIso, updated_at: nowIso, deleted_at: null });
+      const imageInput = document.getElementById('maintCreateImageInput');
+      const imageFile = imageInput?.files?.[0];
+      if (imageFile && (!ENABLE_STAFF_CHAT || !client || !currentAuthStaffId)) { showToast('Sign in to add a ticket image.'); return; }
+      const saveButton = document.getElementById('maintCreateSaveButton');
+      if (saveButton?.disabled) return;
+      if (saveButton) saveButton.disabled = true;
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      try {
+        const image = imageFile ? await compressImage(imageFile) : null;
+        if (imageFile && (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || document.getElementById('maintCreateImageInput') !== imageInput)) return;
+        let createdTicket = mapMaintTicketFromDb({ ...insertPayload, ticket_number: 0, created_at: nowIso, updated_at: nowIso, deleted_at: null });
 
-      if (client) {
-        const { data, error } = await client
-          .from('maintenance_tickets')
-          .insert(insertPayload)
-          .select('id, ticket_number, created_at, updated_at')
-          .single();
-        if (error) { showToast('Failed to create maintenance ticket'); return; }
-        if (data) {
-          createdTicket = {
-            ...createdTicket,
-            ticketNumber: Number(data.ticket_number) || 0,
-            createdAt: data.created_at || nowIso,
-            updatedAt: data.updated_at || nowIso
-          };
-          state.lastMaintOpenSync = maxIsoTimestamp(state.lastMaintOpenSync, data.updated_at);
+        if (client) {
+          const { data, error } = image
+            ? await client.rpc('create_maintenance_ticket_with_image', { p_ticket: insertPayload, p_image_data: image })
+            : await client.from('maintenance_tickets').insert(insertPayload).select('id, ticket_number, created_at, updated_at').single();
+          if (error) throw error;
+          if (ENABLE_STAFF_CHAT && !data) throw new Error('The server did not confirm the ticket.');
+          if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId) return;
+          if (data) {
+            createdTicket = {
+              ...createdTicket,
+              ticketNumber: Number(data.ticket_number) || 0,
+              createdAt: data.created_at || nowIso,
+              updatedAt: data.updated_at || nowIso
+            };
+            state.lastMaintOpenSync = maxIsoTimestamp(state.lastMaintOpenSync, data.updated_at);
+          }
         }
-      }
 
-      const openMap = new Map((state.maintOpenTickets || []).map(t => [t.id, t]));
-      openMap.set(createdTicket.id, createdTicket);
-      state.maintOpenTickets = Array.from(openMap.values());
+        const openMap = new Map((state.maintOpenTickets || []).map(t => [t.id, t]));
+        openMap.set(createdTicket.id, createdTicket);
+        state.maintOpenTickets = Array.from(openMap.values());
 
-      if (prefillAssignmentId) {
-        const a = state.assignments.find(item => item.id === prefillAssignmentId);
-        if (a) {
-          const tag = `[Maint ${createdTicket.ticketNumber ? `#${createdTicket.ticketNumber} ` : ''}${title}]`;
-          a.note = a.note ? `${a.note} · ${tag}` : tag;
-          patchAssignmentRow(a, { note: a.note });
+        if (prefillAssignmentId) {
+          const a = state.assignments.find(item => item.id === prefillAssignmentId);
+          if (a) {
+            const tag = `[Maint ${createdTicket.ticketNumber ? `#${createdTicket.ticketNumber} ` : ''}${title}]`;
+            a.note = a.note ? `${a.note} · ${tag}` : tag;
+            patchAssignmentRow(a, { note: a.note });
+          }
         }
-      }
 
-      persistLocal(); closeModal(); render();
-      showToast(`Maintenance ticket created for ${locationLabel}.`);
+        persistLocal();
+        if (document.getElementById('maintCreateImageInput') === imageInput) closeModal();
+        render();
+        showToast(`Maintenance ticket created for ${locationLabel}.`);
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) showToast(`Failed to create maintenance ticket: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (saveButton) saveButton.disabled = false;
+      }
     }
 
     function toggleMaintExpand(ticketId) {
       if (expandedMaintIds.has(ticketId)) expandedMaintIds.delete(ticketId);
       else {
         expandedMaintIds.add(ticketId);
+        loadMaintTicketImages(ticketId);
         unreadResourceNotificationIds('maintenance_assignment', ticketId)
           .then(ids => clearSeenNotifications('maintenance_assignment', ticketId, ids))
           .catch(error => showToast(`Could not clear ticket notifications: ${error?.message || 'Check your connection.'}`));
@@ -6076,13 +6211,13 @@ function getMaintLocationKey(ticket) {
       render();
     }
 
-    async function patchMaintTicket(ticketId, fields, toastMsg = '') {
+    async function patchMaintTicket(ticketId, fields, toastMsg = '', completionImage = null) {
       const client = ENABLE_STAFF_CHAT ? initStaffAuthClient() : initSupabaseClient();
-      if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to save maintenance updates.'); return; }
+      if (ENABLE_STAFF_CHAT && (!client || !currentAuthStaffId)) { showToast('Sign in to save maintenance updates.'); return false; }
       const idx = state.maintOpenTickets.findIndex(t => t.id === ticketId);
       const compIdx = state.maintCompletedTickets.findIndex(t => t.id === ticketId);
       const existing = idx >= 0 ? state.maintOpenTickets[idx] : (compIdx >= 0 ? state.maintCompletedTickets[compIdx] : null);
-      if (!existing) return;
+      if (!existing) return false;
       const wasInOpenTickets = idx >= 0;
       const wasInCompletedTickets = compIdx >= 0;
 
@@ -6125,7 +6260,18 @@ function getMaintLocationKey(ticket) {
       persistLocal(); render();
 
       if (client) {
-        const { data, error } = await client.from('maintenance_tickets').update(fields).eq('id', ticketId).select('updated_at').maybeSingle();
+        let data, error;
+        try {
+          const result = completionImage
+            ? await client.rpc('complete_maintenance_ticket_with_image', {
+              p_ticket_id: ticketId, p_completion_note: fields.completion_note, p_parts_needed: fields.parts_needed,
+              p_completed_by: fields.completed_by, p_completed_at: fields.completed_at, p_image_data: completionImage
+            })
+            : await client.from('maintenance_tickets').update(fields).eq('id', ticketId).select('updated_at').maybeSingle();
+          data = result.data; error = result.error;
+        } catch (requestError) {
+          error = requestError;
+        }
         if (error || (ENABLE_STAFF_CHAT && !data)) {
           const optimisticStillPresent = state.maintOpenTickets.some(t => t.id === ticketId && t === optimistic)
             || state.maintCompletedTickets.some(t => t.id === ticketId && t === optimistic);
@@ -6138,8 +6284,9 @@ function getMaintLocationKey(ticket) {
             state.maintCompletedTickets = Array.from(restoreCompleted.values());
             persistLocal(); render();
           }
-          syncStatus = 'error'; updateSyncIndicator(); showToast('Ticket not saved; the local change was reverted.');
-          return;
+          syncStatus = 'error'; updateSyncIndicator();
+          showToast(completionImage ? `Ticket not completed: ${error?.message || 'The server did not confirm the update.'}` : 'Ticket not saved; the local change was reverted.');
+          return false;
         }
         if (data?.updated_at) {
           optimistic.updatedAt = data.updated_at;
@@ -6153,6 +6300,7 @@ function getMaintLocationKey(ticket) {
         }
       }
       if (toastMsg) showToast(toastMsg);
+      return true;
     }
 
     function toggleMaintUrgent(ticketId) {
@@ -6355,16 +6503,17 @@ function getMaintLocationKey(ticket) {
             <input id="maintPartsInput" type="text" value="${esc(t.partsNeeded || '')}" placeholder="e.g., 1x filter, breaker, valve..."
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
+          ${maintImagePicker('maintCompletionImageInput')}
         </div>
         <div class="flex gap-2 pt-3 border-t">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
-          <button type="button" onclick="confirmCompleteMaintTicket('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Mark Completed</button>
+          <button id="maintCompleteSaveButton" type="button" onclick="confirmCompleteMaintTicket('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Mark Completed</button>
         </div>
       `);
       setTimeout(() => document.getElementById('maintCompletionNoteInput')?.focus(), 40);
     }
 
-    function confirmCompleteMaintTicket(ticketId) {
+    async function confirmCompleteMaintTicket(ticketId) {
       const user = getCurrentUser();
       const noteEl = document.getElementById('maintCompletionNoteInput');
       const errEl = document.getElementById('maintCompleteError');
@@ -6375,12 +6524,37 @@ function getMaintLocationKey(ticket) {
         return;
       }
       const partsNeeded = document.getElementById('maintPartsInput')?.value.trim() || '';
-      expandedMaintIds.delete(ticketId);
-      closeModal();
-      patchMaintTicket(ticketId, {
+      const fields = {
         status: 'Completed', completion_note: completionNote, parts_needed: partsNeeded,
         completed_by: user?.name || 'Staff', completed_at: new Date().toISOString(), paused_by: '', paused_at: null
-      }, 'Maintenance ticket completed.');
+      };
+      const input = document.getElementById('maintCompletionImageInput');
+      const file = input?.files?.[0];
+      if (!file) {
+        expandedMaintIds.delete(ticketId);
+        closeModal();
+        await patchMaintTicket(ticketId, fields, 'Maintenance ticket completed.');
+        return;
+      }
+      if (!ENABLE_STAFF_CHAT || !initStaffAuthClient() || !currentAuthStaffId) { showToast('Sign in to add a ticket image.'); return; }
+      const button = document.getElementById('maintCompleteSaveButton');
+      if (button?.disabled) return;
+      if (button) button.disabled = true;
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      try {
+        const image = await compressImage(file);
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || document.getElementById('maintCompletionImageInput') !== input) return;
+        const saved = await patchMaintTicket(ticketId, fields, 'Maintenance ticket completed.', image);
+        if (!saved || generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        forgetMaintTicketImages(ticketId);
+        expandedMaintIds.delete(ticketId);
+        if (document.getElementById('maintCompletionImageInput') === input) closeModal();
+        render();
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) showToast(`Ticket not completed: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (button) button.disabled = false;
+      }
     }
 
     function reopenMaintTicket(ticketId) {
@@ -6401,6 +6575,7 @@ function getMaintLocationKey(ticket) {
       if (!t || !confirm(`Delete maintenance ticket "${t.title}"?`)) return;
       state.maintOpenTickets = state.maintOpenTickets.filter(x => x.id !== ticketId);
       state.maintCompletedTickets = state.maintCompletedTickets.filter(x => x.id !== ticketId);
+      forgetMaintTicketImages(ticketId);
       expandedMaintIds.delete(ticketId);
       persistLocal(); render();
       const client = initSupabaseClient();
@@ -6480,6 +6655,14 @@ function getMaintLocationKey(ticket) {
               ${t.completionNote ? `<p class="text-emerald-950 bg-emerald-100/70 rounded-lg p-2 border border-emerald-200"><strong>What was done:</strong> ${esc(t.completionNote)}</p>` : ''}
               ${t.notes ? `<p class="text-slate-700 bg-slate-100 rounded-lg p-2 border border-slate-200 whitespace-pre-wrap"><strong>Progress / Updates:</strong>\n${esc(t.notes)}</p>` : ''}
               ${t.partsNeeded ? `<p class="text-slate-700"><strong>Parts:</strong> ${esc(t.partsNeeded)}</p>` : ''}
+              <div class="space-y-2">
+                <div class="text-[11px] font-semibold text-slate-600">Ticket Images:</div>
+                ${renderMaintTicketImages(t.id)}
+                <label class="inline-block cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-bold">
+                  + Image<input type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden"
+                    data-ticket-id="${esc(t.id)}" onchange="addMaintTicketImage(this, this.dataset.ticketId)" />
+                </label>
+              </div>
 
               ${!isComp ? `
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
