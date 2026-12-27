@@ -43,9 +43,23 @@
       50% { background-color: #fef08a; border-color: #ca8a04; }
     }
     .flash-yellow { animation: flashYellow 1.2s ease-in-out infinite; }
+    #chatPanel { top: var(--app-header-height, 0px); }
+    #chatMobileDrawer {
+      width: min(19rem, 88%); transform: translateX(-105%); visibility: hidden; pointer-events: none;
+      transition: transform 180ms ease, visibility 0s linear 180ms;
+    }
+    #chatMobileDrawer.is-open { transform: translateX(0); visibility: visible; pointer-events: auto; transition: transform 180ms ease; }
+    .chat-mobile-section-content { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 180ms ease, visibility 0s linear 180ms; }
+    .chat-mobile-section-content.is-expanded { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows 180ms ease; }
+    .chat-mobile-section-content > div { min-height: 0; overflow: hidden; }
+    .chat-reorder-handle { touch-action: none; }
+    @media (prefers-reduced-motion: reduce) {
+      #chatMobileDrawer, #chatMobileDrawer.is-open, .chat-mobile-section-content, .chat-mobile-section-content.is-expanded { transition: none; }
+    }
     @media (min-width: 1024px) {
-      body.chat-layout { padding-right: 22rem; }
-      #chatPanel { width: 22rem; }
+      body.chat-layout { padding-right: 32rem; }
+      body.chat-layout #appHeader { width: calc(100% + 32rem); }
+      #chatPanel { width: 32rem; }
     }
     @page scheduleLandscape { size: letter landscape; margin: 0.35in; }
     @media print {
@@ -97,7 +111,7 @@
     </div>
   </div>
 
-  <header class="no-print sticky top-0 z-30 bg-slate-900 text-white shadow-md">
+  <header id="appHeader" class="no-print sticky top-0 z-30 bg-slate-900 text-white shadow-md">
     <div class="max-w-3xl mx-auto px-3 py-2.5 flex items-center justify-between gap-2">
       <div class="min-w-0">
         <div class="flex items-center gap-2">
@@ -120,32 +134,69 @@
   </header>
 
   <div id="toastBanner" class="no-print hidden fixed top-20 left-1/2 -translate-x-1/2 z-[70] max-w-md w-[92%] bg-slate-900 text-white text-xs font-semibold px-3.5 py-2.5 rounded-xl shadow-lg text-center"></div>
-  <button id="chatBubble" type="button" onclick="toggleChatPanel()" aria-label="Open chat"
-    class="no-print hidden fixed right-4 bottom-20 z-40 rounded-full bg-sky-700 px-4 py-3 text-white font-bold shadow-lg lg:hidden">Chat</button>
+  <button id="chatBubble" type="button" onclick="toggleChatPanel()" aria-label="Open chat" aria-controls="chatPanel" aria-expanded="false"
+    class="no-print hidden fixed right-4 bottom-20 z-40 rounded-full bg-sky-700 px-4 py-3 text-white font-bold shadow-lg">Chat</button>
   <aside id="chatPanel" aria-label="Team chat" class="no-print hidden fixed inset-y-0 right-0 z-40 w-full sm:w-96 bg-white border-l border-slate-200 shadow-xl flex flex-col">
-    <div class="p-3 border-b border-slate-200 space-y-2">
-      <div class="flex items-center justify-between gap-2">
+    <div class="flex items-center justify-between gap-2 p-3 border-b border-slate-200">
+      <div class="flex min-w-0 items-center gap-2">
+        <button id="chatMobileMenuButton" type="button" onclick="setChatMobileDrawer(true)" aria-controls="chatMobileDrawer" aria-expanded="false"
+          class="relative lg:hidden rounded-lg bg-slate-100 px-2 py-1 text-xs font-bold">
+          Chats<span id="chatMobileUnread" aria-hidden="true" class="hidden absolute -top-1 -left-1 h-3 w-3 rounded-full bg-red-600 border border-white"></span>
+        </button>
         <h2 class="font-extrabold text-slate-900">Team Chat</h2>
-        <button type="button" onclick="toggleChatPanel()" class="lg:hidden px-2 text-xl text-slate-600" aria-label="Close chat">&times;</button>
       </div>
-      <select id="chatConversationSelect" onchange="selectChatConversation(this.value)" aria-label="Chat space or private conversation" class="w-full border border-slate-300 rounded-lg px-2 py-2 text-sm"></select>
-      <div class="flex flex-wrap gap-1">
-        <button type="button" onclick="openChatDirectModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Private Message</button>
-        <button id="chatCreateButton" type="button" onclick="openChatCreateModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold disabled:opacity-40">+ Chat</button>
-        <button id="chatAddMembersButton" type="button" onclick="openChatMembersModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">+ Member</button>
-        <button id="chatEditButton" type="button" onclick="openChatEditModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Edit Space</button>
-        <button id="chatDeleteButton" type="button" onclick="confirmDeleteChatSpace()" class="hidden rounded-lg bg-red-100 px-2 py-1.5 text-xs font-bold text-red-800">Delete Space</button>
-        <button id="chatActivityButton" type="button" onclick="openChatActivityModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Activity</button>
-      </div>
-      <p id="chatStatus" role="status" class="text-xs text-slate-500"></p>
+      <button id="chatCollapseButton" type="button" onclick="toggleChatPanel()" class="px-2 text-xl text-slate-600" aria-label="Collapse chat">&times;</button>
     </div>
-    <div id="chatMessages" aria-live="polite" class="flex-1 overflow-y-auto p-3 space-y-3"></div>
-    <form onsubmit="event.preventDefault();sendChatMessage();" class="border-t border-slate-200 p-3 space-y-2">
-      <textarea id="chatMessageInput" maxlength="4000" rows="2" aria-label="Message" placeholder="Write a message" class="w-full resize-none rounded-lg border border-slate-300 px-2 py-2 text-sm"></textarea>
-      <input id="chatImageInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="sendChatImage(this)" />
-      <button id="chatImageButton" type="button" onclick="document.getElementById('chatImageInput').click()" class="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold disabled:opacity-40">+ Image</button>
-      <button id="chatSendButton" type="submit" class="w-full rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Send</button>
-    </form>
+    <div class="flex flex-1 min-h-0">
+      <nav id="chatDesktopNav" aria-label="Chat conversations" class="hidden lg:flex w-40 shrink-0 flex-col border-r border-slate-200 bg-slate-50 p-2">
+        <p class="px-1 pb-2 text-xs font-bold text-slate-600">Chats</p>
+        <div id="chatConversationList" class="flex-1 overflow-y-auto space-y-1"></div>
+      </nav>
+      <div class="flex flex-1 min-w-0 min-h-0 flex-col">
+        <div class="p-3 border-b border-slate-200 space-y-2">
+          <p id="chatMobileCurrentLabel" class="lg:hidden text-sm font-bold text-slate-800">No conversation selected</p>
+          <div class="flex flex-wrap gap-1">
+            <button type="button" onclick="openChatDirectModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Private Message</button>
+            <button id="chatCreateButton" type="button" onclick="openChatCreateModal()" class="rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold disabled:opacity-40">+ Chat</button>
+            <button id="chatAddMembersButton" type="button" onclick="openChatMembersModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">+ Member</button>
+            <button id="chatEditButton" type="button" onclick="openChatEditModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Edit Space</button>
+            <button id="chatDeleteButton" type="button" onclick="confirmDeleteChatSpace()" class="hidden rounded-lg bg-red-100 px-2 py-1.5 text-xs font-bold text-red-800">Delete Space</button>
+            <button id="chatActivityButton" type="button" onclick="openChatActivityModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Activity</button>
+          </div>
+          <p id="chatStatus" role="status" class="text-xs text-slate-500"></p>
+        </div>
+        <div id="chatMessages" aria-live="polite" class="flex-1 overflow-y-auto p-3 space-y-3"></div>
+        <form onsubmit="event.preventDefault();sendChatMessage();" class="border-t border-slate-200 p-3 space-y-2">
+          <textarea id="chatMessageInput" maxlength="4000" rows="2" aria-label="Message" placeholder="Write a message" class="w-full resize-none rounded-lg border border-slate-300 px-2 py-2 text-sm"></textarea>
+          <input id="chatImageInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" onchange="sendChatImage(this)" />
+          <button id="chatImageButton" type="button" onclick="document.getElementById('chatImageInput').click()" class="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold disabled:opacity-40">+ Image</button>
+          <button id="chatSendButton" type="submit" class="w-full rounded-lg bg-sky-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Send</button>
+        </form>
+      </div>
+    </div>
+    <div id="chatMobileBackdrop" onclick="setChatMobileDrawer(false)" class="hidden lg:hidden absolute inset-0 z-10 bg-slate-900/40"></div>
+    <nav id="chatMobileDrawer" aria-label="Chat conversations" aria-hidden="true" inert class="lg:hidden absolute inset-y-0 left-0 z-20 flex flex-col bg-white shadow-xl">
+      <div class="flex items-center justify-between border-b border-slate-200 p-3">
+        <h3 class="font-bold text-slate-900">Chats</h3>
+        <button type="button" onclick="setChatMobileDrawer(false)" aria-label="Close chat list" class="px-2 text-xl">&times;</button>
+      </div>
+      <div id="chatMobileDrawerScroll" class="flex-1 overflow-y-auto p-3 space-y-3">
+        <section>
+          <button id="chatMobileDirectToggle" type="button" onclick="toggleChatMobileSection('direct')" aria-expanded="false" aria-controls="chatMobileDirectSection"
+            class="w-full rounded-lg bg-slate-100 px-3 py-2 text-left text-sm font-bold">
+            Private messages <span id="chatMobileDirectUnread" aria-label="Unread private messages" class="hidden text-red-600">●</span>
+          </button>
+          <div id="chatMobileDirectSection" class="chat-mobile-section-content" aria-hidden="true" inert><div><div id="chatMobileDirectList" class="space-y-1 p-1"></div></div></div>
+        </section>
+        <section>
+          <button id="chatMobileGroupToggle" type="button" onclick="toggleChatMobileSection('group')" aria-expanded="true" aria-controls="chatMobileGroupSection"
+            class="w-full rounded-lg bg-slate-100 px-3 py-2 text-left text-sm font-bold">
+            Group chats <span id="chatMobileGroupUnread" aria-label="Unread group chats" class="hidden text-red-600">●</span>
+          </button>
+          <div id="chatMobileGroupSection" class="chat-mobile-section-content is-expanded" aria-hidden="false"><div><div id="chatMobileGroupList" class="space-y-1 p-1"></div></div></div>
+        </section>
+      </div>
+    </nav>
   </aside>
   <main id="appMain" class="no-print max-w-3xl mx-auto px-3 py-3 space-y-4"></main>
 
@@ -476,6 +527,18 @@
     let chatConversations = [];
     let chatMembers = [];
     let chatDirectory = [];
+    let chatOrderIds = [];
+    let chatOrderSaving = false;
+    let chatDragId = '';
+    let chatListSignature = '';
+    let chatMobileListSignature = '';
+    let chatMobileDrawerOpen = false;
+    let chatMobileDirectOpen = false;
+    let chatMobileGroupOpen = true;
+    let chatPointerDrag = null;
+    let chatHidingIds = new Set();
+    let chatUnreadIds = new Set();
+    let chatUnreadRequest = 0;
     let chatMessageSignature = '';
     let chatDrafts = new Map();
     let chatSending = false;
@@ -669,6 +732,10 @@
         if (error) throw error;
         if (generation !== notificationGeneration || isLocked) return;
         await openNotifications();
+        if (ENABLE_STAFF_CHAT) {
+          try { await refreshChatUnread(); }
+          catch (indicatorError) { showToast(`Notification marked read, but chat indicators could not refresh: ${indicatorError?.message || 'Check your connection.'}`); }
+        }
       } catch (error) {
         if (generation !== notificationGeneration || isLocked) return;
         showToast(`Could not mark notification read: ${error?.message || 'Unknown error'}`);
@@ -691,6 +758,7 @@
       });
       if (error) throw error;
       await refreshStaffNotifications();
+      if (kind === 'chat_message' && ENABLE_STAFF_CHAT) await refreshChatUnread();
     }
 
     async function openTicketFromNotification(id) {
@@ -714,18 +782,31 @@
       }
     }
 
+    function updateChatHeaderOffset() {
+      const height = document.getElementById('appHeader').getBoundingClientRect().height;
+      document.documentElement.style.setProperty('--app-header-height', `${height}px`);
+    }
+
     function renderChatShell() {
       const enabled = ENABLE_STAFF_CHAT && ENABLE_SECURE_STAFF_WRITES && !isLocked && Boolean(currentAuthStaffId);
       const desktop = window.matchMedia('(min-width: 1024px)').matches;
-      document.body.classList.toggle('chat-layout', enabled && desktop);
-      document.getElementById('chatPanel').classList.toggle('hidden', !enabled || (!desktop && !chatOpen));
-      document.getElementById('chatBubble').classList.toggle('hidden', !enabled || chatOpen);
+      if ((!enabled || !chatOpen || desktop) && chatMobileDrawerOpen) setChatMobileDrawer(false, false);
+      document.body.classList.toggle('chat-layout', enabled && desktop && chatOpen);
+      document.getElementById('chatPanel').classList.toggle('hidden', !enabled || !chatOpen);
+      const bubble = document.getElementById('chatBubble');
+      bubble.classList.toggle('hidden', !enabled || chatOpen);
+      bubble.setAttribute('aria-expanded', String(enabled && chatOpen));
+      updateChatHeaderOffset();
     }
 
     function toggleChatPanel() {
       if (!ENABLE_STAFF_CHAT || isLocked) return;
       chatOpen = !chatOpen;
       renderChatShell();
+      if (!chatOpen) document.getElementById('chatBubble').focus();
+      else if (window.matchMedia('(min-width: 1024px)').matches) {
+        (document.querySelector('#chatConversationList [aria-current="true"]') || document.getElementById('chatCollapseButton')).focus();
+      } else document.getElementById('chatMobileMenuButton').focus();
       if (chatOpen) refreshChat();
     }
 
@@ -745,6 +826,7 @@
     function stopChat() {
       chatGeneration++;
       chatRequest++;
+      chatUnreadRequest++;
       if (collaborationRefreshTimer) clearTimeout(collaborationRefreshTimer);
       collaborationRefreshTimer = null;
       if (collaborationChannel && staffAuthClient) {
@@ -758,6 +840,16 @@
       chatConversations = [];
       chatMembers = [];
       chatDirectory = [];
+      chatOrderIds = [];
+      chatOrderSaving = false;
+      chatDragId = '';
+      chatListSignature = '';
+      chatMobileListSignature = '';
+      chatMobileDirectOpen = false;
+      chatMobileGroupOpen = true;
+      chatPointerDrag = null;
+      chatHidingIds.clear();
+      chatUnreadIds.clear();
       chatMessageSignature = '';
       chatDrafts.clear();
       chatImages.clear();
@@ -767,8 +859,14 @@
       chatSending = false;
       document.getElementById('chatMessageInput').value = '';
       document.getElementById('chatMessages').innerHTML = '';
-      document.getElementById('chatConversationSelect').innerHTML = '';
+      document.getElementById('chatConversationList').innerHTML = '';
+      document.getElementById('chatMobileDirectList').innerHTML = '';
+      document.getElementById('chatMobileGroupList').innerHTML = '';
+      document.getElementById('chatMobileCurrentLabel').textContent = 'No conversation selected';
+      document.getElementById('chatMobileUnread').classList.add('hidden');
       document.getElementById('chatStatus').textContent = '';
+      setChatMobileDrawer(false, false);
+      syncChatMobileSections();
       renderChatShell();
     }
 
@@ -780,6 +878,7 @@
         console.error('Chat cannot start until secure staff writes are enabled.');
         return;
       }
+      chatOpen = window.matchMedia('(min-width: 1024px)').matches;
       renderChatShell();
       refreshChat();
       chatTimer = setInterval(refreshChat, 10000);
@@ -806,7 +905,8 @@
         })
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, refreshSoon)
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_members' }, refreshSoon)
-        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'staff_notifications', filter: `recipient_staff_id=eq.${staffId}` }, refreshSoon);
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'staff_notifications', filter: `recipient_staff_id=eq.${staffId}` }, refreshSoon)
+        .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'staff_notifications', filter: `recipient_staff_id=eq.${staffId}` }, refreshSoon);
       channel.subscribe(status => {
         if (generation === chatGeneration && (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT')) {
           console.error('Collaboration updates disconnected; periodic refresh remains active.');
@@ -822,12 +922,153 @@
       return `Private: ${person?.display_name || 'Inactive user'}`;
     }
 
+    function orderChatConversations(conversations, savedIds) {
+      const byId = new Map(conversations.map(conversation => [conversation.id, conversation]));
+      const result = [];
+      for (const id of savedIds) {
+        if (byId.has(id)) { result.push(byId.get(id)); byId.delete(id); }
+      }
+      return result.concat(Array.from(byId.values()).sort((a, b) =>
+        String(a.created_at || '').localeCompare(String(b.created_at || '')) || a.id.localeCompare(b.id)));
+    }
+
+    async function fetchChatListRows(client, table, columns, orderColumns) {
+      const rows = [], pageSize = 500;
+      for (let offset = 0; ; offset += pageSize) {
+        let query = client.from(table).select(columns);
+        for (const column of orderColumns) query = query.order(column, { ascending: true });
+        const { data, error } = await query.range(offset, offset + pageSize - 1);
+        if (error) throw error;
+        if (!Array.isArray(data)) throw new Error(`Could not load ${table}.`);
+        rows.push(...data);
+        if (data.length < pageSize) return rows;
+      }
+    }
+
+    async function refreshChatUnread() {
+      if (!ENABLE_STAFF_CHAT || isLocked || !currentAuthStaffId) return;
+      const generation = chatGeneration, staffId = currentAuthStaffId, request = ++chatUnreadRequest;
+      const { data, error } = await initStaffAuthClient().rpc('chat_unread_conversation_ids');
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error('Could not load unread chat indicators.');
+      if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId || request !== chatUnreadRequest) return;
+      chatUnreadIds = new Set(data);
+      renderChatConversations();
+    }
+
+    function setChatMobileDrawer(open, restoreFocus = true) {
+      const drawer = document.getElementById('chatMobileDrawer');
+      const wasOpen = chatMobileDrawerOpen;
+      chatMobileDrawerOpen = Boolean(open && chatOpen && !isLocked && !window.matchMedia('(min-width: 1024px)').matches);
+      if (!chatMobileDrawerOpen && chatPointerDrag) {
+        chatPointerDrag = null;
+        chatMobileListSignature = '';
+        renderChatConversations();
+      }
+      drawer.classList.toggle('is-open', chatMobileDrawerOpen);
+      drawer.inert = !chatMobileDrawerOpen;
+      drawer.setAttribute('aria-hidden', String(!chatMobileDrawerOpen));
+      document.getElementById('chatMobileBackdrop').classList.toggle('hidden', !chatMobileDrawerOpen);
+      document.getElementById('chatMobileMenuButton').setAttribute('aria-expanded', String(chatMobileDrawerOpen));
+      if (chatMobileDrawerOpen && !wasOpen) drawer.querySelector('button').focus();
+      if (!chatMobileDrawerOpen && wasOpen && restoreFocus && chatOpen) {
+        document.getElementById('chatMobileMenuButton').focus();
+        refreshChat();
+      }
+    }
+
+    function syncChatMobileSections() {
+      for (const [kind, expanded] of [['direct', chatMobileDirectOpen], ['group', chatMobileGroupOpen]]) {
+        const prefix = kind === 'direct' ? 'chatMobileDirect' : 'chatMobileGroup';
+        const section = document.getElementById(`${prefix}Section`);
+        section.classList.toggle('is-expanded', expanded);
+        section.inert = !expanded;
+        section.setAttribute('aria-hidden', String(!expanded));
+        document.getElementById(`${prefix}Toggle`).setAttribute('aria-expanded', String(expanded));
+      }
+    }
+
+    function toggleChatMobileSection(kind) {
+      if (kind === 'direct') chatMobileDirectOpen = !chatMobileDirectOpen;
+      else if (kind === 'group') chatMobileGroupOpen = !chatMobileGroupOpen;
+      syncChatMobileSections();
+    }
+
     function renderChatConversations() {
-      const select = document.getElementById('chatConversationSelect');
-      select.innerHTML = chatConversations.length
-        ? chatConversations.map(conversation => `<option value="${esc(conversation.id)}">${esc(chatConversationLabel(conversation))}</option>`).join('')
-        : '<option value="">No conversations yet</option>';
-      select.value = chatSelectedId;
+      const rows = chatConversations.map(conversation => ({
+        id: conversation.id, kind: conversation.kind, label: chatConversationLabel(conversation), unread: chatUnreadIds.has(conversation.id)
+      }));
+      const directRows = rows.filter(row => row.kind === 'direct');
+      const groupRows = rows.filter(row => row.kind === 'space');
+      const hasUnread = rows.some(row => row.unread);
+      document.getElementById('chatMobileUnread').classList.toggle('hidden', !hasUnread);
+      document.getElementById('chatMobileMenuButton').setAttribute('aria-label', hasUnread ? 'Chats, unread messages' : 'Chats');
+      document.getElementById('chatMobileDirectUnread').classList.toggle('hidden', !directRows.some(row => row.unread));
+      document.getElementById('chatMobileGroupUnread').classList.toggle('hidden', !groupRows.some(row => row.unread));
+      document.getElementById('chatMobileCurrentLabel').textContent = rows.find(row => row.id === chatSelectedId)?.label || 'No conversation selected';
+      const mobileSignature = JSON.stringify([rows, chatSelectedId, chatOrderSaving, Array.from(chatHidingIds)]);
+      if (mobileSignature !== chatMobileListSignature && !chatPointerDrag) {
+        chatMobileListSignature = mobileSignature;
+        const directList = document.getElementById('chatMobileDirectList');
+        const groupList = document.getElementById('chatMobileGroupList');
+        const active = document.activeElement;
+        const focusedId = (directList.contains(active) || groupList.contains(active)) ? active.dataset.conversationId : '';
+        const focusedAction = focusedId ? active.dataset.chatAction : '';
+        const rowButton = row => `
+          <button type="button" data-conversation-id="${esc(row.id)}" data-chat-action="select" onclick="selectChatConversation(this.dataset.conversationId)"
+            aria-current="${row.id === chatSelectedId}" aria-label="${esc(`${row.unread ? 'Unread: ' : ''}${row.label}`)}"
+            class="min-w-0 flex-1 break-words px-2 py-2 text-left text-sm font-bold">${esc(row.label)}</button>`;
+        const rowClass = row => `relative flex items-center rounded-lg border ${row.id === chatSelectedId ? 'border-sky-400 bg-sky-100' : 'border-slate-200 bg-white'}`;
+        const dot = row => row.unread ? '<span aria-hidden="true" class="absolute -top-0.5 -left-0.5 h-3 w-3 rounded-full bg-red-600 border border-white"></span>' : '';
+        directList.innerHTML = directRows.length ? directRows.map(row => `
+          <div class="${rowClass(row)}">${dot(row)}${rowButton(row)}
+            <button type="button" data-conversation-id="${esc(row.id)}" data-chat-action="delete" onclick="hideChatDirect(this.dataset.conversationId)"
+              aria-label="${esc(`Delete ${row.label} from my list`)}" ${chatHidingIds.has(row.id) ? 'disabled' : ''}
+              class="px-2 py-2 text-xs font-bold text-red-700 disabled:opacity-40">Delete</button>
+          </div>`).join('') : '<p class="px-1 py-2 text-xs text-slate-500">No private messages.</p>';
+        groupList.innerHTML = groupRows.length ? groupRows.map((row, index) => `
+          <div data-chat-group-id="${esc(row.id)}" class="${rowClass(row)}">${dot(row)}
+            <button type="button" data-conversation-id="${esc(row.id)}" data-chat-action="drag" aria-label="${esc(`Drag to reorder ${row.label}`)}"
+              onpointerdown="startMobileChatDrag(event, this.dataset.conversationId)" onpointermove="moveMobileChatDrag(event)"
+              onpointerup="finishMobileChatDrag(event)" onpointercancel="cancelMobileChatDrag(event)"
+              ${chatOrderSaving ? 'disabled' : ''} class="chat-reorder-handle px-2 py-3 text-slate-500 disabled:opacity-30">☰</button>
+            ${rowButton(row)}
+            <div class="flex flex-col px-1">
+              <button type="button" data-conversation-id="${esc(row.id)}" data-chat-action="up" onclick="moveMobileChatGroup(this.dataset.conversationId, -1)"
+                aria-label="${esc(`Move ${row.label} up`)}" ${chatOrderSaving || index === 0 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▲</button>
+              <button type="button" data-conversation-id="${esc(row.id)}" data-chat-action="down" onclick="moveMobileChatGroup(this.dataset.conversationId, 1)"
+                aria-label="${esc(`Move ${row.label} down`)}" ${chatOrderSaving || index === groupRows.length - 1 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▼</button>
+            </div>
+          </div>`).join('') : '<p class="px-1 py-2 text-xs text-slate-500">No group chats.</p>';
+        if (focusedId && chatMobileDrawerOpen) {
+          const buttons = Array.from(document.querySelectorAll('#chatMobileDrawer [data-chat-action]'));
+          (buttons.find(button => button.dataset.conversationId === focusedId && button.dataset.chatAction === focusedAction && !button.disabled)
+            || buttons.find(button => button.dataset.conversationId === focusedId && !button.disabled)
+            || document.getElementById('chatMobileDirectToggle')).focus();
+        }
+      }
+      const listSignature = JSON.stringify([rows, chatSelectedId, chatOrderSaving]);
+      if (listSignature !== chatListSignature && !chatDragId) {
+        chatListSignature = listSignature;
+        const list = document.getElementById('chatConversationList');
+        const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset?.conversationId : '';
+        list.innerHTML = rows.length ? rows.map((row, index) => `
+          <div class="relative cursor-grab active:cursor-grabbing rounded-lg border ${row.id === chatSelectedId ? 'border-sky-400 bg-sky-100' : 'border-slate-200 bg-white'}"
+            draggable="${!chatOrderSaving}" data-conversation-id="${esc(row.id)}" ondragstart="startChatDrag(event, this.dataset.conversationId)"
+            ondragover="event.preventDefault()" ondrop="dropChatConversation(event, this.dataset.conversationId)" ondragend="endChatDrag()">
+            ${row.unread ? '<span aria-hidden="true" class="absolute -top-0.5 -left-0.5 h-3 w-3 rounded-full bg-red-600 border border-white"></span>' : ''}
+            <button type="button" data-conversation-id="${esc(row.id)}" onclick="selectChatConversation(this.dataset.conversationId)"
+              aria-current="${row.id === chatSelectedId}" aria-label="${esc(`${row.unread ? 'Unread: ' : ''}${row.label}`)}"
+              class="w-full break-words px-2 pt-2 text-left text-xs font-bold">${esc(row.label)}</button>
+            <div class="flex justify-end gap-1 px-1 pb-1">
+              <button type="button" data-conversation-id="${esc(row.id)}" onclick="moveChatConversation(this.dataset.conversationId, -1)"
+                aria-label="${esc(`Move ${row.label} up`)}" ${chatOrderSaving || index === 0 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▲</button>
+              <button type="button" data-conversation-id="${esc(row.id)}" onclick="moveChatConversation(this.dataset.conversationId, 1)"
+                aria-label="${esc(`Move ${row.label} down`)}" ${chatOrderSaving || index === rows.length - 1 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▼</button>
+            </div>
+          </div>`).join('') : '<p class="px-1 text-xs text-slate-500">No conversations yet.</p>';
+        if (focusedId) Array.from(list.querySelectorAll('button[aria-current]')).find(button => button.dataset.conversationId === focusedId)?.focus();
+      }
       const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
       const canManage = Boolean(selected && selected.kind === 'space' && isSuperuser());
       document.getElementById('chatCreateButton').disabled = !isSuperuser();
@@ -838,6 +1079,160 @@
       document.getElementById('chatMessageInput').disabled = !selected;
       document.getElementById('chatSendButton').disabled = !selected || chatSending;
       document.getElementById('chatImageButton').disabled = !selected || chatSending;
+    }
+
+    async function hideChatDirect(id) {
+      const conversation = chatConversations.find(item => item.id === id && item.kind === 'direct');
+      if (!conversation || chatHidingIds.has(id) || isLocked) return;
+      if (!confirm('Remove this private conversation from your list? The other person keeps it, and a new message will bring it back.')) return;
+      const client = initStaffAuthClient();
+      if (!client) { showToast('Chat authentication is unavailable.'); return; }
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      chatRequest++;
+      chatHidingIds.add(id);
+      renderChatConversations();
+      try {
+        const { error } = await client.rpc('chat_hide_direct', { p_conversation_id: id });
+        if (error) throw error;
+        if (generation !== chatGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        await Promise.all([refreshChat(), refreshStaffNotifications()]);
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) {
+          showToast(`Could not remove private conversation: ${error?.message || 'Check your connection.'}`);
+        }
+      } finally {
+        if (generation === chatGeneration && staffId === currentAuthStaffId) {
+          chatHidingIds.delete(id);
+          renderChatConversations();
+        }
+      }
+    }
+
+    function reorderMobileChatGroups(groupIds) {
+      const groupSet = new Set(groupIds);
+      let index = 0;
+      const ids = chatConversations.map(conversation => groupSet.has(conversation.id) ? groupIds[index++] : conversation.id);
+      saveChatOrder(ids);
+    }
+
+    function moveMobileChatGroup(id, direction) {
+      const ids = chatConversations.filter(conversation => conversation.kind === 'space').map(conversation => conversation.id);
+      const from = ids.indexOf(id), to = from + direction;
+      if (chatOrderSaving || from < 0 || to < 0 || to >= ids.length) return;
+      ids.splice(from, 1);
+      ids.splice(to, 0, id);
+      reorderMobileChatGroups(ids);
+    }
+
+    function startMobileChatDrag(event, id) {
+      if (chatOrderSaving || event.button !== 0 || chatPointerDrag) return;
+      chatPointerDrag = { id, pointerId: event.pointerId, startY: event.clientY, targetId: '', after: false };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+
+    function moveMobileChatDrag(event) {
+      if (!chatPointerDrag || event.pointerId !== chatPointerDrag.pointerId) return;
+      if (Math.abs(event.clientY - chatPointerDrag.startY) < 6 && !chatPointerDrag.targetId) return;
+      event.preventDefault();
+      const scroll = document.getElementById('chatMobileDrawerScroll');
+      const bounds = scroll.getBoundingClientRect();
+      if (event.clientY < bounds.top + 35) scroll.scrollTop -= 12;
+      else if (event.clientY > bounds.bottom - 35) scroll.scrollTop += 12;
+      const row = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-chat-group-id]');
+      document.querySelectorAll('#chatMobileGroupList [data-chat-group-id]').forEach(item => item.classList.remove('ring-2', 'ring-sky-400'));
+      chatPointerDrag.targetId = row?.dataset.chatGroupId || '';
+      if (row) {
+        chatPointerDrag.after = event.clientY >= row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2;
+        row.classList.add('ring-2', 'ring-sky-400');
+      }
+    }
+
+    function cancelMobileChatDrag(event) {
+      if (!chatPointerDrag || event.pointerId !== chatPointerDrag.pointerId) return;
+      chatPointerDrag = null;
+      document.querySelectorAll('#chatMobileGroupList [data-chat-group-id]').forEach(item => item.classList.remove('ring-2', 'ring-sky-400'));
+      renderChatConversations();
+    }
+
+    function finishMobileChatDrag(event) {
+      if (!chatPointerDrag || event.pointerId !== chatPointerDrag.pointerId) return;
+      const drag = chatPointerDrag;
+      cancelMobileChatDrag(event);
+      const ids = chatConversations.filter(conversation => conversation.kind === 'space').map(conversation => conversation.id);
+      if (!drag.targetId || drag.id === drag.targetId || !ids.includes(drag.id) || !ids.includes(drag.targetId)) return;
+      ids.splice(ids.indexOf(drag.id), 1);
+      ids.splice(ids.indexOf(drag.targetId) + (drag.after ? 1 : 0), 0, drag.id);
+      reorderMobileChatGroups(ids);
+    }
+
+    function startChatDrag(event, id) {
+      if (chatOrderSaving) { event.preventDefault(); return; }
+      chatDragId = id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', id);
+    }
+
+    function endChatDrag() {
+      chatDragId = '';
+      renderChatConversations();
+    }
+
+    function dropChatConversation(event, targetId) {
+      event.preventDefault();
+      const sourceId = chatDragId;
+      chatDragId = '';
+      const ids = chatConversations.map(conversation => conversation.id);
+      if (!sourceId || sourceId === targetId || !ids.includes(sourceId) || !ids.includes(targetId)) {
+        renderChatConversations();
+        return;
+      }
+      const after = event.clientY >= event.currentTarget.getBoundingClientRect().top + event.currentTarget.getBoundingClientRect().height / 2;
+      ids.splice(ids.indexOf(sourceId), 1);
+      ids.splice(ids.indexOf(targetId) + (after ? 1 : 0), 0, sourceId);
+      saveChatOrder(ids);
+    }
+
+    function moveChatConversation(id, direction) {
+      const ids = chatConversations.map(conversation => conversation.id);
+      const from = ids.indexOf(id), to = from + direction;
+      if (chatOrderSaving || from < 0 || to < 0 || to >= ids.length) return;
+      ids.splice(from, 1);
+      ids.splice(to, 0, id);
+      saveChatOrder(ids);
+    }
+
+    async function saveChatOrder(ids) {
+      if (chatOrderSaving || isLocked || !currentAuthStaffId) return;
+      const client = initStaffAuthClient();
+      if (!client) { showToast('Chat authentication is unavailable.'); return; }
+      if (ids.join(',') === chatConversations.map(conversation => conversation.id).join(',')) { renderChatConversations(); return; }
+      const generation = chatGeneration, staffId = currentAuthStaffId;
+      const previousIds = chatOrderIds.slice();
+      const visibleIds = new Set(ids);
+      let nextVisible = 0;
+      const fullIds = chatOrderIds.map(id => visibleIds.has(id) ? ids[nextVisible++] : id);
+      fullIds.push(...ids.slice(nextVisible));
+      chatRequest++;
+      chatOrderSaving = true;
+      chatOrderIds = fullIds;
+      chatConversations = orderChatConversations(chatConversations, fullIds);
+      renderChatConversations();
+      try {
+        const { error } = await client.rpc('chat_save_conversation_order', { p_conversation_ids: fullIds });
+        if (error) throw error;
+      } catch (error) {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) {
+          chatOrderIds = previousIds;
+          chatConversations = orderChatConversations(chatConversations, previousIds);
+          showToast(`Could not save chat order: ${error?.message || 'Check your connection.'}`);
+        }
+      } finally {
+        if (generation === chatGeneration && !isLocked && staffId === currentAuthStaffId) {
+          chatOrderSaving = false;
+          renderChatConversations();
+          await refreshChat();
+        }
+      }
     }
 
     function chatMessageTone(message) {
@@ -876,22 +1271,34 @@
       if (!client) { status.textContent = 'Chat authentication is unavailable.'; return; }
       const generation = chatGeneration;
       const request = ++chatRequest;
+      const unreadRequest = ++chatUnreadRequest;
       const staffId = currentAuthStaffId;
       try {
-        const [conversationsResult, membersResult, directoryResult] = await Promise.all([
-          client.from('chat_conversations').select('id, kind, name, emoji, created_at, last_message_at')
-            .order('last_message_at', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }),
-          client.from('chat_members').select('conversation_id, staff_id'),
-          client.rpc('chat_active_directory')
+        const [conversations, members, directoryResult, preferencesResult, unreadResult, hiddenResult] = await Promise.all([
+          fetchChatListRows(client, 'chat_conversations', 'id, kind, name, emoji, created_at, last_message_at', ['created_at', 'id']),
+          fetchChatListRows(client, 'chat_members', 'conversation_id, staff_id', ['conversation_id', 'staff_id']),
+          client.rpc('chat_active_directory'),
+          client.from('staff_chat_preferences').select('conversation_order').eq('staff_id', staffId).maybeSingle(),
+          client.rpc('chat_unread_conversation_ids'),
+          client.rpc('chat_hidden_direct_conversation_ids')
         ]);
-        if (conversationsResult.error || membersResult.error || directoryResult.error) {
-          throw conversationsResult.error || membersResult.error || directoryResult.error;
+        if (directoryResult.error || preferencesResult.error || unreadResult.error || hiddenResult.error) {
+          throw directoryResult.error || preferencesResult.error || unreadResult.error || hiddenResult.error;
+        }
+        if (!Array.isArray(unreadResult.data) || !Array.isArray(hiddenResult.data) || (preferencesResult.data && !Array.isArray(preferencesResult.data.conversation_order))) {
+          throw new Error('Could not load chat preferences, hidden conversations, or unread indicators.');
         }
         if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId) return;
-        chatConversations = conversationsResult.data || [];
-        chatMembers = membersResult.data || [];
+        const savedIds = chatOrderSaving || chatDragId || chatPointerDrag ? chatOrderIds : (preferencesResult.data?.conversation_order || []);
+        const ordered = orderChatConversations(conversations, savedIds);
+        const hiddenIds = new Set(hiddenResult.data);
+        chatOrderIds = ordered.map(conversation => conversation.id);
+        chatConversations = ordered.filter(conversation => conversation.kind !== 'direct' || !hiddenIds.has(conversation.id));
+        chatMembers = members;
         chatDirectory = directoryResult.data || [];
+        if (unreadRequest === chatUnreadRequest) chatUnreadIds = new Set(unreadResult.data);
         if (!chatConversations.some(conversation => conversation.id === chatSelectedId)) {
+          if (chatSelectedId) chatDrafts.set(chatSelectedId, document.getElementById('chatMessageInput').value);
           chatSelectedId = chatConversations[0]?.id || '';
           chatMessageSignature = '';
           chatImages.clear();
@@ -904,7 +1311,7 @@
           return;
         }
         const selected = chatSelectedId;
-        const visible = !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen();
+        const visible = !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen() && !chatMobileDrawerOpen;
         const unreadIds = visible ? await unreadResourceNotificationIds('chat_message', selected) : [];
         const { data: messages, error } = await client.from('chat_messages')
           .select('id, sender_staff_id, sender_name, body, is_system, activity_kind, activity_snapshot, created_at')
@@ -913,7 +1320,7 @@
         if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId || selected !== chatSelectedId) return;
         const retainedIds = new Set((messages || []).map(message => message.id));
         for (const id of chatImages.keys()) if (!retainedIds.has(id)) chatImages.delete(id);
-        if (visible && !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen()) {
+        if (visible && !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen() && !chatMobileDrawerOpen) {
           const imageIds = (messages || []).filter(message => message.body === '[Image]' && !chatImages.has(message.id)).map(message => message.id);
           if (imageIds.length) {
             const result = await client.from('chat_message_images').select('message_id, image_data').in('message_id', imageIds);
@@ -927,7 +1334,7 @@
         status.textContent = '';
         const messagePanel = document.getElementById('chatMessages');
         const atLatestMessage = messagePanel.scrollHeight - messagePanel.scrollTop - messagePanel.clientHeight < 80;
-        if (visible && atLatestMessage && !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen()) {
+        if (visible && atLatestMessage && !document.getElementById('chatPanel').classList.contains('hidden') && !isModalOpen() && !chatMobileDrawerOpen) {
           await clearSeenNotifications('chat_message', selected, unreadIds);
         }
       } catch (error) {
@@ -942,6 +1349,9 @@
     }
 
     function selectChatConversation(id) {
+      if (!chatConversations.some(conversation => conversation.id === id)) return;
+      const drawerWasOpen = chatMobileDrawerOpen;
+      setChatMobileDrawer(false, false);
       if (chatSelectedId) chatDrafts.set(chatSelectedId, document.getElementById('chatMessageInput').value);
       chatSelectedId = id;
       chatMessageSignature = '';
@@ -949,6 +1359,7 @@
       document.getElementById('chatMessageInput').value = chatDrafts.get(id) || '';
       document.getElementById('chatMessages').innerHTML = '';
       renderChatConversations();
+      if (drawerWasOpen) document.getElementById('chatMobileMenuButton').focus();
       refreshChat();
     }
 
@@ -1056,7 +1467,7 @@
     async function startChatDirect() {
       const person = document.getElementById('chatDirectPerson')?.value;
       if (!person) { showToast('Choose an active staff member.'); return; }
-      await runChatModalAction('chat_start_direct', { p_other_staff_id: person }, true);
+      await runChatModalAction('chat_start_direct_and_unhide', { p_other_staff_id: person }, true);
     }
 
     function openChatCreateModal() {
@@ -1087,6 +1498,37 @@
       }, true);
     }
 
+    function renderChatActivityControls(data) {
+      const checked = value => value ? 'checked' : '';
+      const disabledFlags = data?.disabled_room_flags || [];
+      const roomFlags = [...new Set([...INSPECTOR_TURNOVER_STATUSES, ...FRONT_DESK_TURNOVER_STATUSES,
+        ...CLEANER_TURNOVER_STATUSES, ...SUPPORT_STATUSES, ...STAYOVER_STATUSES,
+        'OOO', 'V/C', 'V/I', 'O/C', 'O/D', 'REJECTED', 'Clear status', ...disabledFlags])];
+      return `
+        <label class="block text-sm"><input id="activityRoomLinked" type="checkbox" ${checked(data?.room_linked)} /> Link housekeeping room board</label>
+        <label class="block pl-5 text-sm"><input id="activityRoomStatus" type="checkbox" ${checked(data?.room_status_enabled ?? true)} /> Room status changes</label>
+        <div class="max-h-36 overflow-y-auto pl-7 grid grid-cols-2 gap-1">
+          ${roomFlags.map(flag => `<label class="text-xs"><input class="activity-room-flag" type="checkbox" value="${esc(flag)}" ${checked(!disabledFlags.includes(flag))} /> ${esc(flag)}</label>`).join('')}
+        </div>
+        <p class="pl-5 text-xs text-slate-500">New status types are enabled by default.</p>
+        <label class="block text-sm"><input id="activityMaintLinked" type="checkbox" ${checked(data?.maintenance_linked)} /> Link maintenance</label>
+        <label class="block pl-5 text-sm"><input id="activityMaintCreated" type="checkbox" ${checked(data?.maintenance_created_enabled ?? true)} /> Ticket creation</label>
+        <label class="block pl-5 text-sm"><input id="activityMaintEdited" type="checkbox" ${checked(data?.maintenance_edited_enabled ?? true)} /> Ticket edits</label>
+        <label class="block pl-5 text-sm"><input id="activityMaintCompleted" type="checkbox" ${checked(data?.maintenance_completed_enabled ?? true)} /> Ticket completion</label>`;
+    }
+
+    function readChatActivityControls() {
+      return {
+        p_room_linked: document.getElementById('activityRoomLinked').checked,
+        p_room_status_enabled: document.getElementById('activityRoomStatus').checked,
+        p_maintenance_linked: document.getElementById('activityMaintLinked').checked,
+        p_maintenance_created_enabled: document.getElementById('activityMaintCreated').checked,
+        p_maintenance_edited_enabled: document.getElementById('activityMaintEdited').checked,
+        p_maintenance_completed_enabled: document.getElementById('activityMaintCompleted').checked,
+        p_disabled_room_flags: Array.from(document.querySelectorAll('#modalPanel .activity-room-flag:not(:checked)')).map(input => input.value)
+      };
+    }
+
     async function openChatEditModal() {
       const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
       if (!ENABLE_STAFF_CHAT || isLocked || !isSuperuser() || selected?.kind !== 'space') return;
@@ -1094,7 +1536,7 @@
       openModal('<p id="chatEditLoading" class="text-sm">Loading space settings...</p>');
       const loading = document.getElementById('chatEditLoading');
       try {
-        const { data, error } = await initStaffAuthClient().from('chat_activity_settings').select('room_linked, maintenance_linked')
+        const { data, error } = await initStaffAuthClient().from('chat_activity_settings').select('*')
           .eq('conversation_id', selected.id).maybeSingle();
         if (error) throw error;
         if (generation !== chatGeneration || isLocked || document.getElementById('chatEditLoading') !== loading) return;
@@ -1107,8 +1549,7 @@
           <label class="block text-xs font-bold" for="chatSpaceEmoji">Emoji</label>
           <input id="chatSpaceEmoji" maxlength="32" value="${esc(selected.emoji)}" class="w-full rounded-lg border p-2 text-sm" />
           <p class="text-xs font-bold">Automatic updates</p>
-          <label class="block text-sm"><input id="chatCreateRoomLinked" type="checkbox" ${data?.room_linked ? 'checked' : ''} /> Link room board</label>
-          <label class="block text-sm"><input id="chatCreateMaintLinked" type="checkbox" ${data?.maintenance_linked ? 'checked' : ''} /> Link maintenance</label>
+          ${renderChatActivityControls(data)}
           <p class="text-xs font-bold">Members</p><p class="text-xs text-slate-500">You remain a member. Unchecked members lose access to this space and its history.</p>
           ${chatMemberChoices([currentAuthStaffId], members)}
           <button type="button" onclick="saveChatSpace()" class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white">Save Space</button>
@@ -1124,11 +1565,10 @@
       const name = document.getElementById('chatSpaceName')?.value.trim();
       const emoji = document.getElementById('chatSpaceEmoji')?.value.trim();
       if (!name || !emoji) { showToast('Enter a space name and emoji.'); return; }
-      await runChatModalAction('chat_update_space', {
+      await runChatModalAction('chat_update_space_with_activity', {
         p_conversation_id: document.getElementById('chatEditConversationId').value,
         p_name: name, p_emoji: emoji, p_members: selectedChatMembers(),
-        p_room_linked: document.getElementById('chatCreateRoomLinked').checked,
-        p_maintenance_linked: document.getElementById('chatCreateMaintLinked').checked
+        ...readChatActivityControls()
       });
     }
 
@@ -1201,25 +1641,11 @@
         const { data, error } = await initStaffAuthClient().from('chat_activity_settings').select('*').eq('conversation_id', conversationId).maybeSingle();
         if (error) throw error;
         if (generation !== chatGeneration || isLocked || document.getElementById('chatActivityLoading') !== loading) return;
-        const checked = value => value ? 'checked' : '';
-        const disabledFlags = data?.disabled_room_flags || [];
-        const roomFlags = [...new Set([...INSPECTOR_TURNOVER_STATUSES, ...FRONT_DESK_TURNOVER_STATUSES,
-          ...CLEANER_TURNOVER_STATUSES, ...SUPPORT_STATUSES, ...STAYOVER_STATUSES,
-          'OOO', 'V/C', 'V/I', 'O/C', 'O/D', 'REJECTED', 'Clear status', ...disabledFlags])];
         openModal(`
           <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Space Activity</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
           <input id="chatActivityConversationId" type="hidden" value="${esc(conversationId)}" />
           <p class="text-xs text-slate-500">Link this space to receive selected automatic updates.</p>
-          <label class="block text-sm"><input id="activityRoomLinked" type="checkbox" ${checked(data?.room_linked)} /> Link room board</label>
-          <label class="block pl-5 text-sm"><input id="activityRoomStatus" type="checkbox" ${checked(data?.room_status_enabled ?? true)} /> Room status changes</label>
-          <div class="max-h-36 overflow-y-auto pl-7 grid grid-cols-2 gap-1">
-            ${roomFlags.map(flag => `<label class="text-xs"><input class="activity-room-flag" type="checkbox" value="${esc(flag)}" ${checked(!disabledFlags.includes(flag))} /> ${esc(flag)}</label>`).join('')}
-          </div>
-          <p class="pl-5 text-xs text-slate-500">New status types are enabled by default.</p>
-          <label class="block text-sm"><input id="activityMaintLinked" type="checkbox" ${checked(data?.maintenance_linked)} /> Link maintenance</label>
-          <label class="block pl-5 text-sm"><input id="activityMaintCreated" type="checkbox" ${checked(data?.maintenance_created_enabled ?? true)} /> Ticket creation</label>
-          <label class="block pl-5 text-sm"><input id="activityMaintEdited" type="checkbox" ${checked(data?.maintenance_edited_enabled ?? true)} /> Ticket edits</label>
-          <label class="block pl-5 text-sm"><input id="activityMaintCompleted" type="checkbox" ${checked(data?.maintenance_completed_enabled ?? true)} /> Ticket completion</label>
+          ${renderChatActivityControls(data)}
           <button type="button" onclick="saveChatActivity()" class="w-full rounded-lg bg-sky-700 p-2 text-xs font-bold text-white">Save Activity Settings</button>
         `);
       } catch (error) {
@@ -1232,17 +1658,18 @@
     async function saveChatActivity() {
       await runChatModalAction('chat_configure_activity', {
         p_conversation_id: document.getElementById('chatActivityConversationId').value,
-        p_room_linked: document.getElementById('activityRoomLinked').checked,
-        p_room_status_enabled: document.getElementById('activityRoomStatus').checked,
-        p_maintenance_linked: document.getElementById('activityMaintLinked').checked,
-        p_maintenance_created_enabled: document.getElementById('activityMaintCreated').checked,
-        p_maintenance_edited_enabled: document.getElementById('activityMaintEdited').checked,
-        p_maintenance_completed_enabled: document.getElementById('activityMaintCompleted').checked,
-        p_disabled_room_flags: Array.from(document.querySelectorAll('#modalPanel .activity-room-flag:not(:checked)')).map(input => input.value)
+        ...readChatActivityControls()
       });
     }
 
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updateChatHeaderOffset).observe(document.getElementById('appHeader'));
     window.addEventListener('resize', renderChatShell);
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && chatMobileDrawerOpen && !isModalOpen()) {
+        event.preventDefault();
+        setChatMobileDrawer(false);
+      }
+    });
 
     function isUserActivelyTypingInput() {
       const active = document.activeElement;
