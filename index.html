@@ -150,7 +150,20 @@
     <div class="flex flex-1 min-h-0">
       <nav id="chatDesktopNav" aria-label="Chat conversations" class="hidden lg:flex w-40 shrink-0 flex-col border-r border-slate-200 bg-slate-50 p-2">
         <p class="px-1 pb-2 text-xs font-bold text-slate-600">Chats</p>
-        <div id="chatConversationList" class="flex-1 overflow-y-auto space-y-1"></div>
+        <div id="chatConversationList" class="flex-1 overflow-y-auto space-y-2">
+          <section>
+            <button id="chatDesktopDirectToggle" type="button" onclick="toggleChatDesktopSection('direct')" aria-expanded="true" aria-controls="chatDesktopDirectSection" class="w-full rounded-lg bg-slate-100 px-2 py-2 text-left text-xs font-bold">
+              Private messages <span id="chatDesktopDirectUnread" aria-label="Unread private messages" class="hidden text-red-600">●</span>
+            </button>
+            <div id="chatDesktopDirectSection" class="chat-mobile-section-content is-expanded" aria-hidden="false"><div><div id="chatDesktopDirectList" class="space-y-1 p-1"></div></div></div>
+          </section>
+          <section>
+            <button id="chatDesktopGroupToggle" type="button" onclick="toggleChatDesktopSection('group')" aria-expanded="true" aria-controls="chatDesktopGroupSection" class="w-full rounded-lg bg-slate-100 px-2 py-2 text-left text-xs font-bold">
+              Group chats <span id="chatDesktopGroupUnread" aria-label="Unread group chats" class="hidden text-red-600">●</span>
+            </button>
+            <div id="chatDesktopGroupSection" class="chat-mobile-section-content is-expanded" aria-hidden="false"><div><div id="chatDesktopGroupList" class="space-y-1 p-1"></div></div></div>
+          </section>
+        </div>
       </nav>
       <div class="flex flex-1 min-w-0 min-h-0 flex-col">
         <div class="p-3 border-b border-slate-200 space-y-2">
@@ -162,7 +175,9 @@
             <button id="chatEditButton" type="button" onclick="openChatEditModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Edit Space</button>
             <button id="chatDeleteButton" type="button" onclick="confirmDeleteChatSpace()" class="hidden rounded-lg bg-red-100 px-2 py-1.5 text-xs font-bold text-red-800">Delete Space</button>
             <button id="chatActivityButton" type="button" onclick="openChatActivityModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Activity</button>
+            <button id="chatColorsButton" type="button" onclick="openChatColorsModal()" class="hidden rounded-lg bg-slate-100 px-2 py-1.5 text-xs font-bold">Colors</button>
           </div>
+          <p id="chatReadOnlyNotice" class="hidden text-xs font-semibold text-slate-600">Read-only space. Only Superusers can send messages.</p>
           <p id="chatStatus" role="status" class="text-xs text-slate-500"></p>
         </div>
         <div id="chatMessages" aria-live="polite" class="flex-1 overflow-y-auto p-3 space-y-3"></div>
@@ -535,6 +550,9 @@
     let chatMobileDrawerOpen = false;
     let chatMobileDirectOpen = false;
     let chatMobileGroupOpen = true;
+    let chatDesktopDirectOpen = true;
+    let chatDesktopGroupOpen = true;
+    let chatColors = new Map();
     let chatPointerDrag = null;
     let chatHidingIds = new Set();
     let chatUnreadIds = new Set();
@@ -805,7 +823,8 @@
       renderChatShell();
       if (!chatOpen) document.getElementById('chatBubble').focus();
       else if (window.matchMedia('(min-width: 1024px)').matches) {
-        (document.querySelector('#chatConversationList [aria-current="true"]') || document.getElementById('chatCollapseButton')).focus();
+        const selected = document.querySelector('#chatConversationList [aria-current="true"]');
+        (selected && !selected.closest('[inert]') ? selected : document.getElementById('chatDesktopGroupToggle')).focus();
       } else document.getElementById('chatMobileMenuButton').focus();
       if (chatOpen) refreshChat();
     }
@@ -847,6 +866,9 @@
       chatMobileListSignature = '';
       chatMobileDirectOpen = false;
       chatMobileGroupOpen = true;
+      chatDesktopDirectOpen = true;
+      chatDesktopGroupOpen = true;
+      chatColors.clear();
       chatPointerDrag = null;
       chatHidingIds.clear();
       chatUnreadIds.clear();
@@ -859,14 +881,21 @@
       chatSending = false;
       document.getElementById('chatMessageInput').value = '';
       document.getElementById('chatMessages').innerHTML = '';
-      document.getElementById('chatConversationList').innerHTML = '';
+      document.getElementById('chatMessages').style.backgroundColor = '';
+      document.getElementById('chatDesktopDirectList').innerHTML = '';
+      document.getElementById('chatDesktopGroupList').innerHTML = '';
       document.getElementById('chatMobileDirectList').innerHTML = '';
       document.getElementById('chatMobileGroupList').innerHTML = '';
       document.getElementById('chatMobileCurrentLabel').textContent = 'No conversation selected';
       document.getElementById('chatMobileUnread').classList.add('hidden');
+      document.getElementById('chatMobileMenuButton').setAttribute('aria-label', 'Chats');
+      for (const id of ['chatMobileDirectUnread', 'chatMobileGroupUnread', 'chatDesktopDirectUnread', 'chatDesktopGroupUnread', 'chatColorsButton', 'chatReadOnlyNotice']) {
+        document.getElementById(id).classList.add('hidden');
+      }
       document.getElementById('chatStatus').textContent = '';
       setChatMobileDrawer(false, false);
       syncChatMobileSections();
+      syncChatDesktopSections();
       renderChatShell();
     }
 
@@ -994,6 +1023,22 @@
       syncChatMobileSections();
     }
 
+    function syncChatDesktopSections() {
+      for (const [kind, expanded] of [['Direct', chatDesktopDirectOpen], ['Group', chatDesktopGroupOpen]]) {
+        const section = document.getElementById(`chatDesktop${kind}Section`);
+        section.classList.toggle('is-expanded', expanded);
+        section.inert = !expanded;
+        section.setAttribute('aria-hidden', String(!expanded));
+        document.getElementById(`chatDesktop${kind}Toggle`).setAttribute('aria-expanded', String(expanded));
+      }
+    }
+
+    function toggleChatDesktopSection(kind) {
+      if (kind === 'direct') chatDesktopDirectOpen = !chatDesktopDirectOpen;
+      else if (kind === 'group') chatDesktopGroupOpen = !chatDesktopGroupOpen;
+      syncChatDesktopSections();
+    }
+
     function renderChatConversations() {
       const rows = chatConversations.map(conversation => ({
         id: conversation.id, kind: conversation.kind, label: chatConversationLabel(conversation), unread: chatUnreadIds.has(conversation.id)
@@ -1005,6 +1050,8 @@
       document.getElementById('chatMobileMenuButton').setAttribute('aria-label', hasUnread ? 'Chats, unread messages' : 'Chats');
       document.getElementById('chatMobileDirectUnread').classList.toggle('hidden', !directRows.some(row => row.unread));
       document.getElementById('chatMobileGroupUnread').classList.toggle('hidden', !groupRows.some(row => row.unread));
+      document.getElementById('chatDesktopDirectUnread').classList.toggle('hidden', !directRows.some(row => row.unread));
+      document.getElementById('chatDesktopGroupUnread').classList.toggle('hidden', !groupRows.some(row => row.unread));
       document.getElementById('chatMobileCurrentLabel').textContent = rows.find(row => row.id === chatSelectedId)?.label || 'No conversation selected';
       const mobileSignature = JSON.stringify([rows, chatSelectedId, chatOrderSaving, Array.from(chatHidingIds)]);
       if (mobileSignature !== chatMobileListSignature && !chatPointerDrag) {
@@ -1052,7 +1099,7 @@
         chatListSignature = listSignature;
         const list = document.getElementById('chatConversationList');
         const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset?.conversationId : '';
-        list.innerHTML = rows.length ? rows.map((row, index) => `
+        const renderRows = sectionRows => sectionRows.length ? sectionRows.map((row, index) => `
           <div class="relative cursor-grab active:cursor-grabbing rounded-lg border ${row.id === chatSelectedId ? 'border-sky-400 bg-sky-100' : 'border-slate-200 bg-white'}"
             draggable="${!chatOrderSaving}" data-conversation-id="${esc(row.id)}" ondragstart="startChatDrag(event, this.dataset.conversationId)"
             ondragover="event.preventDefault()" ondrop="dropChatConversation(event, this.dataset.conversationId)" ondragend="endChatDrag()">
@@ -1064,21 +1111,28 @@
               <button type="button" data-conversation-id="${esc(row.id)}" onclick="moveChatConversation(this.dataset.conversationId, -1)"
                 aria-label="${esc(`Move ${row.label} up`)}" ${chatOrderSaving || index === 0 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▲</button>
               <button type="button" data-conversation-id="${esc(row.id)}" onclick="moveChatConversation(this.dataset.conversationId, 1)"
-                aria-label="${esc(`Move ${row.label} down`)}" ${chatOrderSaving || index === rows.length - 1 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▼</button>
+                aria-label="${esc(`Move ${row.label} down`)}" ${chatOrderSaving || index === sectionRows.length - 1 ? 'disabled' : ''} class="px-1 text-slate-500 disabled:opacity-30">▼</button>
             </div>
-          </div>`).join('') : '<p class="px-1 text-xs text-slate-500">No conversations yet.</p>';
+          </div>`).join('') : '<p class="px-1 py-2 text-xs text-slate-500">None yet.</p>';
+        document.getElementById('chatDesktopDirectList').innerHTML = renderRows(directRows);
+        document.getElementById('chatDesktopGroupList').innerHTML = renderRows(groupRows);
         if (focusedId) Array.from(list.querySelectorAll('button[aria-current]')).find(button => button.dataset.conversationId === focusedId)?.focus();
       }
       const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
       const canManage = Boolean(selected && selected.kind === 'space' && isSuperuser());
+      const readOnly = Boolean(selected?.kind === 'space' && selected.is_read_only);
+      const canSend = Boolean(selected && (!readOnly || isSuperuser()));
       document.getElementById('chatCreateButton').disabled = !isSuperuser();
       document.getElementById('chatAddMembersButton').classList.toggle('hidden', !canManage);
       document.getElementById('chatEditButton').classList.toggle('hidden', !canManage);
       document.getElementById('chatDeleteButton').classList.toggle('hidden', !canManage);
       document.getElementById('chatActivityButton').classList.toggle('hidden', !canManage);
-      document.getElementById('chatMessageInput').disabled = !selected;
-      document.getElementById('chatSendButton').disabled = !selected || chatSending;
-      document.getElementById('chatImageButton').disabled = !selected || chatSending;
+      document.getElementById('chatColorsButton').classList.toggle('hidden', selected?.kind !== 'direct');
+      document.getElementById('chatReadOnlyNotice').classList.toggle('hidden', !readOnly);
+      document.getElementById('chatMessages').style.backgroundColor = selected?.kind === 'direct' ? (chatColors.get(selected.id)?.background_color || '') : '';
+      document.getElementById('chatMessageInput').disabled = !canSend;
+      document.getElementById('chatSendButton').disabled = !canSend || chatSending;
+      document.getElementById('chatImageButton').disabled = !canSend || chatSending;
     }
 
     async function hideChatDirect(id) {
@@ -1108,7 +1162,7 @@
       }
     }
 
-    function reorderMobileChatGroups(groupIds) {
+    function reorderChatKind(groupIds) {
       const groupSet = new Set(groupIds);
       let index = 0;
       const ids = chatConversations.map(conversation => groupSet.has(conversation.id) ? groupIds[index++] : conversation.id);
@@ -1121,7 +1175,7 @@
       if (chatOrderSaving || from < 0 || to < 0 || to >= ids.length) return;
       ids.splice(from, 1);
       ids.splice(to, 0, id);
-      reorderMobileChatGroups(ids);
+      reorderChatKind(ids);
     }
 
     function startMobileChatDrag(event, id) {
@@ -1162,7 +1216,7 @@
       if (!drag.targetId || drag.id === drag.targetId || !ids.includes(drag.id) || !ids.includes(drag.targetId)) return;
       ids.splice(ids.indexOf(drag.id), 1);
       ids.splice(ids.indexOf(drag.targetId) + (drag.after ? 1 : 0), 0, drag.id);
-      reorderMobileChatGroups(ids);
+      reorderChatKind(ids);
     }
 
     function startChatDrag(event, id) {
@@ -1181,7 +1235,8 @@
       event.preventDefault();
       const sourceId = chatDragId;
       chatDragId = '';
-      const ids = chatConversations.map(conversation => conversation.id);
+      const source = chatConversations.find(conversation => conversation.id === sourceId);
+      const ids = chatConversations.filter(conversation => conversation.kind === source?.kind).map(conversation => conversation.id);
       if (!sourceId || sourceId === targetId || !ids.includes(sourceId) || !ids.includes(targetId)) {
         renderChatConversations();
         return;
@@ -1189,16 +1244,17 @@
       const after = event.clientY >= event.currentTarget.getBoundingClientRect().top + event.currentTarget.getBoundingClientRect().height / 2;
       ids.splice(ids.indexOf(sourceId), 1);
       ids.splice(ids.indexOf(targetId) + (after ? 1 : 0), 0, sourceId);
-      saveChatOrder(ids);
+      reorderChatKind(ids);
     }
 
     function moveChatConversation(id, direction) {
-      const ids = chatConversations.map(conversation => conversation.id);
+      const selected = chatConversations.find(conversation => conversation.id === id);
+      const ids = chatConversations.filter(conversation => conversation.kind === selected?.kind).map(conversation => conversation.id);
       const from = ids.indexOf(id), to = from + direction;
       if (chatOrderSaving || from < 0 || to < 0 || to >= ids.length) return;
       ids.splice(from, 1);
       ids.splice(to, 0, id);
-      saveChatOrder(ids);
+      reorderChatKind(ids);
     }
 
     async function saveChatOrder(ids) {
@@ -1247,20 +1303,33 @@
       return 'bg-slate-100 text-slate-600';
     }
 
+    function chatContrastText(color) {
+      const channels = [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16) / 255)
+        .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+      const luminance = channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+      return luminance > 0.179 ? '#000000' : '#ffffff';
+    }
+
     function renderChatMessages(messages) {
       const container = document.getElementById('chatMessages');
-      const signature = `${chatSelectedId}:${messages.map(message => `${message.id}:${chatImages.has(message.id)}`).join(',')}`;
+      const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
+      const colors = selected?.kind === 'direct' ? chatColors.get(chatSelectedId) : null;
+      const signature = `${chatSelectedId}:${JSON.stringify(colors)}:${messages.map(message => `${message.id}:${chatImages.has(message.id)}`).join(',')}`;
       if (signature === chatMessageSignature) return;
       chatMessageSignature = signature;
       const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
-      container.innerHTML = messages.length ? messages.map(message => `
-        <div class="rounded-xl px-3 py-2 ${chatMessageTone(message)}">
-          <div class="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+      container.innerHTML = messages.length ? messages.map(message => {
+        const color = colors && !message.is_system
+          ? (message.sender_staff_id === currentAuthStaffId ? colors.outgoing_color : colors.incoming_color) : '';
+        return `
+        <div class="rounded-xl px-3 py-2 ${color ? '' : chatMessageTone(message)}" ${color ? `style="background-color:${color};color:${chatContrastText(color)}"` : ''}>
+          <div class="flex items-center justify-between gap-2 text-[11px] ${color ? '' : 'text-slate-500'}">
             <strong>${esc(message.sender_name)}</strong><span>${esc(new Date(message.created_at).toLocaleString())}</span>
           </div>
           <p class="text-sm whitespace-pre-wrap break-words">${esc(message.body)}</p>
           ${chatImages.get(message.id) ? `<img src="data:image/jpeg;base64,${chatImages.get(message.id)}" alt="Shared chat image" loading="lazy" class="mt-2 max-w-full rounded-lg" />` : ''}
-        </div>`).join('') : '<p class="text-sm text-slate-500">No messages in this conversation yet.</p>';
+        </div>`;
+      }).join('') : `<p class="text-sm ${colors ? '' : 'text-slate-500'}" ${colors ? `style="color:${chatContrastText(colors.background_color)}"` : ''}>No messages in this conversation yet.</p>`;
       if (nearBottom || messages.length <= 1) container.scrollTop = container.scrollHeight;
     }
 
@@ -1274,9 +1343,10 @@
       const unreadRequest = ++chatUnreadRequest;
       const staffId = currentAuthStaffId;
       try {
-        const [conversations, members, directoryResult, preferencesResult, unreadResult, hiddenResult] = await Promise.all([
-          fetchChatListRows(client, 'chat_conversations', 'id, kind, name, emoji, created_at, last_message_at', ['created_at', 'id']),
+        const [conversations, members, colors, directoryResult, preferencesResult, unreadResult, hiddenResult] = await Promise.all([
+          fetchChatListRows(client, 'chat_conversations', 'id, kind, name, emoji, is_read_only, created_at, last_message_at', ['created_at', 'id']),
           fetchChatListRows(client, 'chat_members', 'conversation_id, staff_id', ['conversation_id', 'staff_id']),
+          fetchChatListRows(client, 'staff_direct_chat_colors', 'conversation_id, background_color, incoming_color, outgoing_color', ['conversation_id']),
           client.rpc('chat_active_directory'),
           client.from('staff_chat_preferences').select('conversation_order').eq('staff_id', staffId).maybeSingle(),
           client.rpc('chat_unread_conversation_ids'),
@@ -1288,6 +1358,9 @@
         if (!Array.isArray(unreadResult.data) || !Array.isArray(hiddenResult.data) || (preferencesResult.data && !Array.isArray(preferencesResult.data.conversation_order))) {
           throw new Error('Could not load chat preferences, hidden conversations, or unread indicators.');
         }
+        if (colors.some(color => !['background_color', 'incoming_color', 'outgoing_color'].every(key => /^#[0-9a-f]{6}$/.test(color[key])))) {
+          throw new Error('Could not load private chat colors.');
+        }
         if (generation !== chatGeneration || request !== chatRequest || isLocked || staffId !== currentAuthStaffId) return;
         const savedIds = chatOrderSaving || chatDragId || chatPointerDrag ? chatOrderIds : (preferencesResult.data?.conversation_order || []);
         const ordered = orderChatConversations(conversations, savedIds);
@@ -1295,6 +1368,7 @@
         chatOrderIds = ordered.map(conversation => conversation.id);
         chatConversations = ordered.filter(conversation => conversation.kind !== 'direct' || !hiddenIds.has(conversation.id));
         chatMembers = members;
+        chatColors = new Map(colors.map(color => [color.conversation_id, color]));
         chatDirectory = directoryResult.data || [];
         if (unreadRequest === chatUnreadRequest) chatUnreadIds = new Set(unreadResult.data);
         if (!chatConversations.some(conversation => conversation.id === chatSelectedId)) {
@@ -1470,6 +1544,35 @@
       await runChatModalAction('chat_start_direct_and_unhide', { p_other_staff_id: person }, true);
     }
 
+    function openChatColorsModal() {
+      const selected = chatConversations.find(conversation => conversation.id === chatSelectedId);
+      if (!ENABLE_STAFF_CHAT || isLocked || selected?.kind !== 'direct') return;
+      const colors = chatColors.get(selected.id) || {
+        background_color: '#ffffff', incoming_color: '#f8fafc', outgoing_color: '#f0f9ff'
+      };
+      openModal(`
+        <div class="flex justify-between border-b pb-2"><h3 class="font-bold">Private Chat Colors</h3><button type="button" onclick="closeModal()" aria-label="Close">&times;</button></div>
+        <p class="text-xs text-slate-500">These colors are only visible to you and follow your login.</p>
+        <input id="chatColorsConversationId" type="hidden" value="${esc(selected.id)}" />
+        <label class="flex items-center justify-between text-sm" for="chatBackgroundColor">Chat background <input id="chatBackgroundColor" type="color" value="${esc(colors.background_color)}" /></label>
+        <label class="flex items-center justify-between text-sm" for="chatIncomingColor">Incoming messages <input id="chatIncomingColor" type="color" value="${esc(colors.incoming_color)}" /></label>
+        <label class="flex items-center justify-between text-sm" for="chatOutgoingColor">Your messages <input id="chatOutgoingColor" type="color" value="${esc(colors.outgoing_color)}" /></label>
+        <div class="flex gap-2">
+          <button type="button" onclick="saveChatColors(true)" class="rounded-lg bg-slate-100 p-2 text-sm font-bold">Reset</button>
+          <button type="button" onclick="saveChatColors(false)" class="flex-1 rounded-lg bg-sky-700 p-2 text-sm font-bold text-white">Save Colors</button>
+        </div>
+      `);
+    }
+
+    async function saveChatColors(reset) {
+      await runChatModalAction('chat_save_direct_colors', {
+        p_conversation_id: document.getElementById('chatColorsConversationId').value,
+        p_background_color: reset ? null : document.getElementById('chatBackgroundColor').value,
+        p_incoming_color: reset ? null : document.getElementById('chatIncomingColor').value,
+        p_outgoing_color: reset ? null : document.getElementById('chatOutgoingColor').value
+      });
+    }
+
     function openChatCreateModal() {
       if (!ENABLE_STAFF_CHAT || isLocked || !isSuperuser()) return;
       openModal(`
@@ -1478,6 +1581,7 @@
         <input id="chatSpaceName" maxlength="60" class="w-full rounded-lg border p-2 text-sm" />
         <label class="block text-xs font-bold" for="chatSpaceEmoji">Emoji</label>
         <input id="chatSpaceEmoji" maxlength="32" value="💬" class="w-full rounded-lg border p-2 text-sm" />
+        <label class="block text-sm"><input id="chatSpaceReadOnly" type="checkbox" /> Read-only for non-Superusers</label>
         <p class="text-xs font-bold">Automatic updates (optional)</p>
         <label class="block text-sm"><input id="chatCreateRoomLinked" type="checkbox" /> Link room board</label>
         <label class="block text-sm"><input id="chatCreateMaintLinked" type="checkbox" /> Link maintenance</label>
@@ -1491,10 +1595,11 @@
       const name = document.getElementById('chatSpaceName')?.value.trim();
       const emoji = document.getElementById('chatSpaceEmoji')?.value.trim();
       if (!name || !emoji) { showToast('Enter a space name and emoji.'); return; }
-      await runChatModalAction('chat_create_space_with_activity', {
+      await runChatModalAction('chat_create_space_with_activity_and_read_only', {
         p_name: name, p_emoji: emoji, p_members: selectedChatMembers(),
         p_room_linked: document.getElementById('chatCreateRoomLinked').checked,
-        p_maintenance_linked: document.getElementById('chatCreateMaintLinked').checked
+        p_maintenance_linked: document.getElementById('chatCreateMaintLinked').checked,
+        p_read_only: document.getElementById('chatSpaceReadOnly').checked
       }, true);
     }
 
@@ -1548,6 +1653,7 @@
           <input id="chatSpaceName" maxlength="60" value="${esc(selected.name)}" class="w-full rounded-lg border p-2 text-sm" />
           <label class="block text-xs font-bold" for="chatSpaceEmoji">Emoji</label>
           <input id="chatSpaceEmoji" maxlength="32" value="${esc(selected.emoji)}" class="w-full rounded-lg border p-2 text-sm" />
+          <label class="block text-sm"><input id="chatSpaceReadOnly" type="checkbox" ${selected.is_read_only ? 'checked' : ''} /> Read-only for non-Superusers</label>
           <p class="text-xs font-bold">Automatic updates</p>
           ${renderChatActivityControls(data)}
           <p class="text-xs font-bold">Members</p><p class="text-xs text-slate-500">You remain a member. Unchecked members lose access to this space and its history.</p>
@@ -1565,9 +1671,10 @@
       const name = document.getElementById('chatSpaceName')?.value.trim();
       const emoji = document.getElementById('chatSpaceEmoji')?.value.trim();
       if (!name || !emoji) { showToast('Enter a space name and emoji.'); return; }
-      await runChatModalAction('chat_update_space_with_activity', {
+      await runChatModalAction('chat_update_space_with_activity_and_read_only', {
         p_conversation_id: document.getElementById('chatEditConversationId').value,
         p_name: name, p_emoji: emoji, p_members: selectedChatMembers(),
+        p_read_only: document.getElementById('chatSpaceReadOnly').checked,
         ...readChatActivityControls()
       });
     }
