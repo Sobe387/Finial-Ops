@@ -996,7 +996,7 @@
 
     function mapTaskFromDb(r) {
       return {
-        id: r.id, boardEpoch: Number(r.board_epoch) || 1, title: r.title || '', trackerName: r.tracker_name || '',
+        id: r.id, boardEpoch: Number(r.board_epoch) || 1, title: r.title || '', trackerName: r.tracker_name || '', trackerId: r.tracker_id || null,
         assignedTo: r.assigned_to || null, roomId: r.room_id || null, done: Boolean(r.done),
         completedAt: r.completed_at || null, completedBy: r.completed_by || '',
         updatedAt: r.updated_at || null, deletedAt: r.deleted_at || null
@@ -1079,6 +1079,7 @@
         id: r.id,
         ticketNumber: Number(r.ticket_number) || 0,
         roomId: r.room_id || null,
+        trackerId: r.tracker_id || null,
         locationLabel: r.location_label || '',
         isRoutine: Boolean(r.is_routine),
         recurrenceSeriesId: r.recurrence_series_id || '',
@@ -1280,7 +1281,7 @@
       const canDeltaT = Boolean(state.lastTasksSync) && (state.lastTasksScope === scopeKey || state.lastTasksScope === `all_${ep}`);
       let tQuery = client
         .from('standalone_tasks')
-        .select('id, board_epoch, title, tracker_name, assigned_to, room_id, done, completed_at, completed_by, updated_at, deleted_at')
+        .select('id, board_epoch, title, tracker_name, tracker_id, assigned_to, room_id, done, completed_at, completed_by, updated_at, deleted_at')
         .eq('board_epoch', ep);
       if (isCleaner) tQuery = tQuery.eq('assigned_to', user.id);
       tQuery = canDeltaT ? tQuery.gt('updated_at', state.lastTasksSync) : tQuery.is('deleted_at', null);
@@ -1391,7 +1392,7 @@
       return true;
     }
 
-    const MAINT_COLS = 'id, ticket_number, room_id, location_label, is_routine, recurrence_series_id, recurrence_interval, recurrence_unit, title, description, priority, is_urgent, status, due_date, reported_by, assigned_to, notes, tasks, completion_note, parts_needed, paused_by, paused_at, completed_by, completed_at, created_at, updated_at, deleted_at';
+    const MAINT_COLS = 'id, ticket_number, room_id, tracker_id, location_label, is_routine, recurrence_series_id, recurrence_interval, recurrence_unit, title, description, priority, is_urgent, status, due_date, reported_by, assigned_to, notes, tasks, completion_note, parts_needed, paused_by, paused_at, completed_by, completed_at, created_at, updated_at, deleted_at';
 
     async function syncMaintOpenTickets() {
       const client = initSupabaseClient();
@@ -4113,6 +4114,49 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
     }
 
+    function renderTaskTrackerSelect(id, selectedId = '', maintenance = false) {
+      return `<div>
+        <label for="${esc(id)}" class="block text-xs font-semibold text-slate-700 mb-1">Tracker (Optional)</label>
+        <select id="${esc(id)}" data-loading="true" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white">
+          <option value="">No tracker</option>
+          ${selectedId ? `<option value="${esc(selectedId)}" selected>Current tracker</option>` : ''}
+        </select>
+        <p id="${esc(id)}Status" role="status" class="mt-1 text-xs text-slate-500">Loading trackers...</p>
+        <button id="${esc(id)}Retry" type="button" class="hidden text-xs font-bold text-sky-700" onclick="loadTaskTrackerOptions('${esc(id)}')">Retry loading trackers</button>
+        <p class="mt-1 text-xs text-slate-500">${maintenance ? 'Only tickets for a room update its tracker when completed.' : 'Selecting a tracker requires a room.'} Deep Clean is recorded at V/I.</p>
+      </div>`;
+    }
+
+    async function loadTaskTrackerOptions(id) {
+      const select = document.getElementById(id);
+      if (!select) return;
+      const status = document.getElementById(`${id}Status`), retry = document.getElementById(`${id}Retry`);
+      const generation = sessionGeneration, staffId = currentAuthStaffId;
+      select.dataset.loading = 'true';
+      if (status) { status.textContent = 'Loading trackers...'; status.className = 'mt-1 text-xs text-slate-500'; }
+      retry?.classList.add('hidden');
+      try {
+        const client = initStaffAuthClient();
+        if (!client || !staffId) throw new Error('Sign in and check your connection.');
+        const { data, error } = await client.rpc('list_task_tracker_types');
+        if (error) throw error;
+        if (!Array.isArray(data) || data.some(item => typeof item.id !== 'string' || typeof item.name !== 'string')) {
+          throw new Error('The server returned an invalid tracker list.');
+        }
+        if (generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId || document.getElementById(id) !== select) return;
+        const current = select.value;
+        const unavailable = current && !data.some(item => item.id === current);
+        select.innerHTML = `<option value="">No tracker</option>${unavailable ? `<option value="${esc(current)}" selected>Current tracker (unavailable)</option>` : ''}${data.map(item => `<option value="${esc(item.id)}" ${item.id === current ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}`;
+        if (status) status.textContent = unavailable ? 'The current tracker is unavailable; choose another or clear it.' : '';
+      } catch (error) {
+        if (generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId || document.getElementById(id) !== select) return;
+        if (status) { status.textContent = `Could not load trackers: ${error?.message || 'Check your connection.'}`; status.className = 'mt-1 text-xs text-red-700'; }
+        retry?.classList.remove('hidden');
+      } finally {
+        if (document.getElementById(id) === select) select.dataset.loading = 'false';
+      }
+    }
+
     function openAddStandaloneTaskModal() {
       const assignableUsers = getAssignableUsers();
       const sortedRooms = state.rooms.filter(r => !r.deletedAt).sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: 'base' }));
@@ -4122,12 +4166,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
         </div>
         <div class="space-y-3">
-          <div>
-            <label for="standaloneTaskTracker" class="block text-xs font-semibold text-slate-700 mb-1">Tracker (Optional)</label>
-            <input id="standaloneTaskTracker" type="text" maxlength="80" placeholder="e.g., Stainless Steel"
-              onkeydown="if(event.key==='Enter'){event.preventDefault();saveNewStandaloneTask();}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
-            <p class="mt-1 text-xs text-slate-500">To update a tracker, select a room and match the tracker name's spelling and capitalization exactly.</p>
-          </div>
+          ${renderTaskTrackerSelect('standaloneTaskTracker')}
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">Task Description</label>
             <input id="standaloneTaskTitle" type="text" placeholder="e.g., Restock 2nd Floor linen closet..."
@@ -4153,22 +4192,27 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           <button type="button" onclick="saveNewStandaloneTask()" class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Add Task</button>
         </div>
       `);
+      loadTaskTrackerOptions('standaloneTaskTracker');
       setTimeout(() => document.getElementById('standaloneTaskTracker')?.focus(), 40);
     }
 
     async function saveNewStandaloneTask() {
       const title = document.getElementById('standaloneTaskTitle')?.value.trim();
-      const trackerName = document.getElementById('standaloneTaskTracker')?.value.trim() || '';
+      const trackerSelect = document.getElementById('standaloneTaskTracker');
+      if (trackerSelect?.dataset.loading === 'true') { showToast('Wait for trackers to finish loading.'); return; }
+      const trackerId = trackerSelect?.value || null;
+      const trackerName = trackerId ? (trackerSelect.selectedOptions[0]?.textContent || '') : '';
       const assignedTo = document.getElementById('standaloneTaskUser')?.value || null;
       const roomId = document.getElementById('standaloneTaskRoom')?.value || null;
       if (!title) { showToast('Please enter a task description.'); return; }
+      if (trackerId && !roomId) { showToast('Select a room for the tracker.'); return; }
       if (roomId && !state.rooms.some(room => room.id === roomId && !room.deletedAt)) { showToast('Please select an available room.'); return; }
-      const taskObj = { id: uid('st'), boardEpoch: Number(state.boardEpoch) || 1, title, trackerName, assignedTo, roomId, done: false, completedAt: null, completedBy: '' };
+      const taskObj = { id: uid('st'), boardEpoch: Number(state.boardEpoch) || 1, title, trackerName, trackerId, assignedTo, roomId, done: false, completedAt: null, completedBy: '' };
       const client = initSupabaseClient();
       if (!client && roomId) { showToast('Connect to save a room-linked task.'); return; }
       if (client) {
         const { data, error } = await client.from('standalone_tasks')
-          .insert({ id: taskObj.id, board_epoch: taskObj.boardEpoch, title: taskObj.title, tracker_name: taskObj.trackerName || null, assigned_to: taskObj.assignedTo, room_id: taskObj.roomId, done: false, completed_at: null, completed_by: '' })
+          .insert({ id: taskObj.id, board_epoch: taskObj.boardEpoch, title: taskObj.title, tracker_name: taskObj.trackerName || null, tracker_id: taskObj.trackerId, assigned_to: taskObj.assignedTo, room_id: taskObj.roomId, done: false, completed_at: null, completed_by: '' })
           .select('updated_at').single();
         if (error) { showToast('Failed to add task'); return; }
         if (data?.updated_at) {
@@ -6221,6 +6265,7 @@ function getMaintLocationKey(ticket) {
             <input id="maintOtherLocInput" type="text" placeholder="e.g., Lobby, Pool Deck, 2nd Floor Hallway, Laundry..."
               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
           </div>
+          ${renderTaskTrackerSelect('maintCreateTracker', '', true)}
           <div>
             <label for="maintTitleInput" class="block text-xs font-semibold text-slate-700 mb-1">Issue / Title <span class="text-red-600">*</span></label>
             <input id="maintTitleInput" type="text" placeholder="e.g., AC not cooling, Running toilet, Loose handle..."
@@ -6279,6 +6324,7 @@ function getMaintLocationKey(ticket) {
             class="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">Create Ticket</button>
         </div>
       `);
+      loadTaskTrackerOptions('maintCreateTracker');
     }
 
     function toggleRoutineFrequencyFields(isEnabled) {
@@ -6302,6 +6348,9 @@ function getMaintLocationKey(ticket) {
       const user = getCurrentUser();
       const locType = document.getElementById('maintLocTypeVal')?.value || 'room';
       const roomId = locType === 'room' ? (document.getElementById('maintRoomSelect')?.value || null) : null;
+      const trackerSelect = document.getElementById('maintCreateTracker');
+      if (trackerSelect?.dataset.loading === 'true') { showToast('Wait for trackers to finish loading.'); return; }
+      const trackerId = trackerSelect?.value || null;
       const otherLoc = locType === 'location' ? (document.getElementById('maintOtherLocInput')?.value.trim() || '') : '';
       const title = document.getElementById('maintTitleInput')?.value.trim() || '';
       const description = document.getElementById('maintDescInput')?.value.trim() || '';
@@ -6326,7 +6375,7 @@ function getMaintLocationKey(ticket) {
       const nowIso = new Date().toISOString();
 
       const insertPayload = {
-        id: ticketId, room_id: roomId, location_label: locationLabel, title, description,
+        id: ticketId, room_id: roomId, tracker_id: trackerId, location_label: locationLabel, title, description,
         is_routine: isRoutineTicket, recurrence_series_id: recurrenceSeriesId,
         recurrence_interval: recurrenceInterval, recurrence_unit: recurrenceUnit,
         priority: isUrgent ? 'Urgent' : 'Normal', is_urgent: isUrgent, status: 'Pending',
@@ -6415,6 +6464,7 @@ function getMaintLocationKey(ticket) {
       const optimistic = {
         ...existing,
         ...(fields.room_id !== undefined ? { roomId: fields.room_id || null } : {}),
+        ...(fields.tracker_id !== undefined ? { trackerId: fields.tracker_id || null } : {}),
         ...(fields.location_label !== undefined ? { locationLabel: fields.location_label } : {}),
         ...(fields.title !== undefined ? { title: fields.title } : {}),
         ...(fields.description !== undefined ? { description: fields.description } : {}),
@@ -6550,6 +6600,7 @@ function getMaintLocationKey(ticket) {
             <input id="maintUpdateOtherLocation" type="text" value="${esc(selectedRoomId === '__other' ? t.locationLabel : '')}" placeholder="Location / area..."
               class="mt-2 w-full border border-slate-300 rounded-lg px-3 py-2 text-sm ${selectedRoomId === '__other' ? '' : 'hidden'}" />
           </div>
+          ${renderTaskTrackerSelect('maintUpdateTracker', t.trackerId || '', true)}
           <div>
             <label for="maintUpdateTitle" class="block text-xs font-semibold text-slate-700 mb-1">Issue / Title <span class="text-red-600">*</span></label>
             <input id="maintUpdateTitle" type="text" value="${esc(t.title)}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
@@ -6596,12 +6647,15 @@ function getMaintLocationKey(ticket) {
           <button type="button" onclick="saveMaintTicketUpdate('${t.id}')" class="flex-1 py-2.5 rounded-xl bg-slate-600 hover:bg-slate-700 text-white text-xs font-bold">Save Update</button>
         </div>
       `);
+      loadTaskTrackerOptions('maintUpdateTracker');
     }
 
     async function saveMaintTicketUpdate(ticketId) {
       const user = getCurrentUser();
       const t = state.maintOpenTickets.find(x => x.id === ticketId);
       if (!t || t.status === 'Completed') return;
+      const trackerSelect = document.getElementById('maintUpdateTracker');
+      if (trackerSelect?.dataset.loading === 'true') { showToast('Wait for trackers to finish loading.'); return; }
 
       const title = document.getElementById('maintUpdateTitle')?.value.trim() || '';
       if (!title) {
@@ -6633,6 +6687,7 @@ function getMaintLocationKey(ticket) {
       const urgent = Boolean(document.getElementById('maintUpdateUrgent')?.checked);
       const fields = {
         room_id: roomId,
+        tracker_id: trackerSelect?.value || null,
         location_label: room ? `Room ${room.number}` : otherLocation,
         title,
         description: document.getElementById('maintUpdateDescription')?.value.trim() || '',
@@ -6828,6 +6883,7 @@ function getMaintLocationKey(ticket) {
               <div class="font-bold text-xs text-slate-900">${esc(t.title)}</div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
                 <span>Assigned: <strong class="text-slate-800">${esc(assignee ? assignee.name : 'Unassigned')}</strong></span>
+                ${t.trackerId ? `<span>Tracker selected${t.roomId ? '' : ' (no room)'}</span>` : ''}
                 ${t.dueDate ? `<span>Due: <strong class="text-slate-800">${esc(t.dueDate)}</strong></span>` : ''}
                 ${t.isRoutine && t.recurrenceInterval > 0 && t.recurrenceUnit ? `<span>Repeats every <strong class="text-slate-800">${t.recurrenceInterval} ${esc(t.recurrenceUnit)}</strong></span>` : ''}
                 ${isComp && t.completedBy ? `<span>By: <strong class="text-emerald-900">${esc(t.completedBy)}</strong></span>` : ''}
