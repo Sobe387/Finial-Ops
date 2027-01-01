@@ -98,13 +98,14 @@
         <p id="headerSubtitle" class="text-[11px] text-slate-300 truncate"></p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-      <button id="notificationsButton" type="button" onclick="openNotifications()" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Notifications <span id="notificationsCount"></span></button>
-      <button id="headerHubBtn" type="button" onclick="setTab('dashboard')" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-500">Hub</button>
-      <button type="button" onclick="lockBoard()" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-slate-600">Lock</button>
+        <button id="headerMenuButton" type="button" onclick="setHeaderToolsExpanded(!headerToolsExpanded)" aria-controls="headerToolsWrap" aria-expanded="false" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-3 py-2 rounded-lg border border-slate-500">Menu <span id="headerMenuNotificationCount"></span></button>
       </div>
     </div>
     <div id="headerToolsWrap" class="hidden max-w-3xl mx-auto px-3 pb-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-700/70 pt-2">
       <button id="roomTrackersButton" type="button" onclick="handleOpenRoomTrackers()" class="hidden bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-bold px-3 py-2 rounded-lg">Room Trackers</button>
+      <button id="notificationsButton" type="button" onclick="openNotifications()" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-2 rounded-lg border border-slate-500">Notifications <span id="notificationsCount"></span></button>
+      <button id="headerHubBtn" type="button" onclick="setTab('dashboard')" class="hidden bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-2 rounded-lg border border-slate-500">Hub</button>
+      <button type="button" onclick="lockBoard()" class="bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold px-2.5 py-2 rounded-lg border border-slate-600">Lock</button>
       <button id="clearDayBtn" onclick="clearDay()" class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">Clear Day</button>
       <button id="eodBtn" onclick="openEODReport()" class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">EOD Report</button>
     </div>
@@ -429,6 +430,7 @@
     let scheduleEditSnapshot = null;
     let scheduleDeleteInProgress = false;
     let scheduleDefaultSelectionPending = true;
+    let headerToolsExpanded = false;
     let roomTrackerData = null;
     let roomTrackerError = '';
     let roomTrackerLoading = false;
@@ -498,6 +500,8 @@
     let activeNoteModalAssignmentId = null;
     let draftRoomTasks = [];
     let roomAssignmentSaveInProgress = false;
+    const roomTaskSavesInProgress = new Map();
+    const standaloneTaskSavesInProgress = new Map();
 
     function initSupabaseClient() {
       if (!window.supabase || !SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) { syncStatus = 'local'; return null; }
@@ -576,8 +580,10 @@
     function renderNotificationBadge() {
       const button = document.getElementById('notificationsButton');
       const count = document.getElementById('notificationsCount');
+      const menuCount = document.getElementById('headerMenuNotificationCount');
       button.classList.toggle('hidden', !ENABLE_STAFF_NOTIFICATIONS || isLocked || !currentAuthStaffId);
       count.textContent = notificationError ? '!' : notificationUnreadCount ? `(${notificationUnreadCount})` : '';
+      if (menuCount) menuCount.textContent = count.textContent;
     }
 
     function unlockNotificationAudio() {
@@ -990,8 +996,8 @@
 
     function mapTaskFromDb(r) {
       return {
-        id: r.id, boardEpoch: Number(r.board_epoch) || 1, title: r.title || '',
-        assignedTo: r.assigned_to || null, done: Boolean(r.done),
+        id: r.id, boardEpoch: Number(r.board_epoch) || 1, title: r.title || '', trackerName: r.tracker_name || '',
+        assignedTo: r.assigned_to || null, roomId: r.room_id || null, done: Boolean(r.done),
         completedAt: r.completed_at || null, completedBy: r.completed_by || '',
         updatedAt: r.updated_at || null, deletedAt: r.deleted_at || null
       };
@@ -1274,7 +1280,7 @@
       const canDeltaT = Boolean(state.lastTasksSync) && (state.lastTasksScope === scopeKey || state.lastTasksScope === `all_${ep}`);
       let tQuery = client
         .from('standalone_tasks')
-        .select('id, board_epoch, title, assigned_to, done, completed_at, completed_by, updated_at, deleted_at')
+        .select('id, board_epoch, title, tracker_name, assigned_to, room_id, done, completed_at, completed_by, updated_at, deleted_at')
         .eq('board_epoch', ep);
       if (isCleaner) tQuery = tQuery.eq('assigned_to', user.id);
       tQuery = canDeltaT ? tQuery.gt('updated_at', state.lastTasksSync) : tQuery.is('deleted_at', null);
@@ -1869,6 +1875,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function lockBoard() {
       isLocked = true; maintLocationFilterKey = null;
+      headerToolsExpanded = false;
+      roomTaskSavesInProgress.clear();
+      standaloneTaskSavesInProgress.clear();
       roomTrackerRequest++; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = false;
       navigationViews = [];
       navigationSentinelId = null;
@@ -2008,6 +2017,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     function completeUserSwitch(chosen, routeToDashboard = true) {
       if (!chosen) return;
+      headerToolsExpanded = false;
+      roomTaskSavesInProgress.clear();
+      standaloneTaskSavesInProgress.clear();
       roomTrackerRequest++; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = false;
       navigationViews = [];
       navigationSentinelId = uid('nav');
@@ -2881,7 +2893,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if ((!client || !currentAuthStaffId)) { showToast('Sign in to save room updates.'); return false; }
       if (!client) return true;
       const { data, error } = await client.from('assignments').update(fields).eq('id', a.id).select('updated_at').maybeSingle();
-      if (error) { syncStatus = 'error'; updateSyncIndicator(); showToast('Save failed — check connection'); return false; }
+      if (error) { syncStatus = 'error'; updateSyncIndicator(); showToast(`Save failed: ${error.message || 'Check connection.'}`); return false; }
       if (!data) { syncStatus = 'error'; updateSyncIndicator(); showToast('Room update was not saved; check your access.'); return false; }
       if (data?.updated_at) {
         a.updatedAt = data.updated_at;
@@ -3350,6 +3362,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     function handleInspectorCompleteTurnover(assignmentId) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a || !isInspectorOrSuperuser()) return;
+      if (roomTaskSavesInProgress.has(assignmentId)) { showToast('Wait for the room task to finish saving.'); return; }
       if (!isCleanerMarkedDone(a)) { showToast('Room must be marked cleaned (V/C) first.'); return; }
       if (hasOpenRoomTasks(a)) { openCertifyTasksModal(assignmentId, 'INSPECT_COMPLETE'); return; }
       completeTurnoverAsInspector(assignmentId, a.status === 'ARC');
@@ -3378,6 +3391,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     function attemptCompleteRoom(assignmentId, targetStatus) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
+      if (roomTaskSavesInProgress.has(assignmentId)) { showToast('Wait for the room task to finish saving.'); return; }
       if (hasOpenRoomTasks(a)) { openCertifyTasksModal(assignmentId, targetStatus); return; }
       if (targetStatus === 'O/C') { openStayoverCompleteModal(assignmentId); return; }
       applyDirectStatus(assignmentId, targetStatus);
@@ -3460,9 +3474,19 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       render(); showToast(`Room ${room?.number || ''} DND verified at ${a.dndVerifiedAt} & moved to Completed.`);
     }
 
-    function undoCompleted(assignmentId) {
+    async function undoCompleted(assignmentId) {
       const a = state.assignments.find(item => item.id === assignmentId);
       if (!a) return;
+      if (roomTaskSavesInProgress.has(assignmentId)) { showToast('Wait for the room task to finish saving.'); return; }
+      const previous = {
+        status: a.status, rolledFromStatus: a.rolledFromStatus, vcAt: a.vcAt,
+        inspectorCompleted: a.inspectorCompleted, inspectedBy: a.inspectedBy, viAt: a.viAt,
+        rollPrepStatus: a.rollPrepStatus, dndVerifiedAt: a.dndVerifiedAt, nsVerifiedAt: a.nsVerifiedAt,
+        priority: a.priority, vip: a.vip, deepClean: a.deepClean, fullClean: a.fullClean, sheetsChanged: a.sheetsChanged
+      };
+      const previousTasks = (a.tasks || []).map(task => ({ task, done: task.done }));
+      const token = {}, generation = sessionGeneration;
+      roomTaskSavesInProgress.set(assignmentId, token);
       const room = getRoom(a.roomId);
       const wasNS = a.status === 'N/S';
       const fallback = a.sectionType === 'Turnover' ? (a.assignedTo ? 'DUE' : 'V/D') : null;
@@ -3477,13 +3501,30 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (a.prevSheetsChanged !== null && a.prevSheetsChanged !== undefined) a.sheetsChanged = a.prevSheetsChanged;
       if (Array.isArray(a.tasks)) a.tasks.forEach(t => { t.done = false; });
       expandedIds.delete(assignmentId);
-      patchAssignmentRow(a, {
-        status: a.status, rolled_from_status: '', roll_prep_status: null, vc_at: null, inspector_completed: false, inspected_by: '',
-        vi_at: null, dnd_verified_at: null, ns_verified_at: null,
-        priority: a.priority, vip: a.vip, deep_clean: a.deepClean, full_clean: a.fullClean,
-        sheets_changed: a.sheetsChanged, tasks: a.tasks
-      });
-      render(); showToast(`${wasNS ? 'Undid N/S' : 'Undid completion'} for Room ${room?.number || ''} — returned to active board.`);
+      render();
+      let saved = false;
+      try {
+        saved = await patchAssignmentRow(a, {
+          status: a.status, rolled_from_status: '', roll_prep_status: null, vc_at: null, inspector_completed: false, inspected_by: '',
+          vi_at: null, dnd_verified_at: null, ns_verified_at: null,
+          priority: a.priority, vip: a.vip, deep_clean: a.deepClean, full_clean: a.fullClean,
+          sheets_changed: a.sheetsChanged, tasks: a.tasks
+        });
+      } catch (error) {
+        if (generation === sessionGeneration && !isLocked) showToast(`Could not undo completion: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (roomTaskSavesInProgress.get(assignmentId) === token) roomTaskSavesInProgress.delete(assignmentId);
+        const current = state.assignments.find(item => item.id === assignmentId);
+        if (generation === sessionGeneration && !isLocked && current) {
+          if (!saved && current === a) {
+            Object.assign(a, previous);
+            previousTasks.forEach(({ task, done }) => { task.done = done; });
+            persistLocal();
+          }
+          render();
+          if (saved) showToast(`${wasNS ? 'Undid N/S' : 'Undid completion'} for Room ${room?.number || ''} — returned to active board.`);
+        }
+      }
     }
 
     function undoInspection(assignmentId) {
@@ -3569,7 +3610,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     }
 
     function canManageRoomTasks(a, user = getCurrentUser()) {
-      return Boolean(a && !isRoomCompletedState(a) && !(user?.role === 'Cleaner' && isCompletedForUserQueue(a, user))
+      return Boolean(a && !roomTaskSavesInProgress.has(a.id) && !isRoomCompletedState(a) && !(user?.role === 'Cleaner' && isCompletedForUserQueue(a, user))
         && !isFrontDeskRole(user) && !(isSupport(user) && a.sectionType === 'Stayover'));
     }
 
@@ -3659,30 +3700,60 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       showToast(`Room ${getRoom(a.roomId)?.number || ''} moved to ${nextSection}.`);
     }
 
-    function toggleRoomTask(assignmentId, taskId) {
+    async function toggleRoomTask(assignmentId, taskId) {
       const user = getCurrentUser();
       const a = state.assignments.find(item => item.id === assignmentId);
-      if (!a || isFrontDeskRole(user) || (isSupport(user) && a.sectionType === 'Stayover')) return;
+      if (!a || roomTaskSavesInProgress.has(assignmentId) || isFrontDeskRole(user) || (isSupport(user) && a.sectionType === 'Stayover')) return;
       const t = a?.tasks?.find(item => item.id === taskId);
       if (!t) return;
-      t.done = !t.done; patchAssignmentRow(a, { tasks: a.tasks }); render();
+      const previous = t.done, token = {}, generation = sessionGeneration;
+      roomTaskSavesInProgress.set(assignmentId, token);
+      t.done = !t.done; render();
+      let saved = false;
+      try {
+        saved = await patchAssignmentRow(a, { tasks: a.tasks });
+      } catch (error) {
+        if (generation === sessionGeneration && !isLocked) showToast(`Could not save room task: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (roomTaskSavesInProgress.get(assignmentId) === token) roomTaskSavesInProgress.delete(assignmentId);
+        const current = state.assignments.find(item => item.id === assignmentId);
+        if (generation === sessionGeneration && !isLocked && current) {
+          if (!saved && current === a) { t.done = previous; persistLocal(); }
+          render();
+        }
+      }
     }
 
     async function toggleStandaloneTask(taskId) {
       if (isFrontDeskRole()) return;
       const t = state.standaloneTasks.find(item => item.id === taskId);
-      if (!t) return;
-      t.done = !t.done; t.completedAt = t.done ? nowTime() : null; t.completedBy = t.done ? getCurrentUser().name : '';
-      persistLocal(); render();
+      if (!t || standaloneTaskSavesInProgress.has(taskId)) return;
       const client = initSupabaseClient();
-      if (client) {
-        const { data, error } = await client.from('standalone_tasks')
-          .update({ done: t.done, completed_at: t.completedAt, completed_by: t.completedBy })
-          .eq('id', t.id).select('updated_at').maybeSingle();
-        if (!error && data?.updated_at) {
+      if (!client && t.roomId) { showToast('Connect to save a room-linked task.'); return; }
+      const previous = { done: t.done, completedAt: t.completedAt, completedBy: t.completedBy };
+      const token = {}, generation = sessionGeneration;
+      standaloneTaskSavesInProgress.set(taskId, token);
+      t.done = !t.done; t.completedAt = t.done ? nowTime() : null; t.completedBy = t.done ? getCurrentUser().name : '';
+      render();
+      let saved = false;
+      try {
+        if (client) {
+          const { data, error } = await client.from('standalone_tasks')
+            .update({ done: t.done, completed_at: t.completedAt, completed_by: t.completedBy })
+            .eq('id', t.id).select('updated_at').maybeSingle();
+          if (error || !data) throw new Error(error?.message || 'Task was not found or could not be updated.');
           t.updatedAt = data.updated_at;
           state.lastTasksSync = maxIsoTimestamp(state.lastTasksSync, data.updated_at);
-          persistLocal();
+        }
+        saved = true;
+      } catch (error) {
+        if (generation === sessionGeneration && !isLocked) showToast(`Could not save task: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (standaloneTaskSavesInProgress.get(taskId) === token) standaloneTaskSavesInProgress.delete(taskId);
+        const current = state.standaloneTasks.find(item => item.id === taskId);
+        if (generation === sessionGeneration && !isLocked && current) {
+          if (!saved && current === t) Object.assign(t, previous);
+          persistLocal(); render();
         }
       }
     }
@@ -3756,19 +3827,43 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         </ul>
         <div class="flex gap-2 pt-2">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">No, Go Back</button>
-          <button type="button" onclick="certifyAndProceed('${a.id}', '${esc(targetAction)}')" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Yes, Certify & Complete</button>
+          <button id="certifyTasksButton" type="button" onclick="certifyAndProceed('${a.id}', '${esc(targetAction)}')" class="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold disabled:opacity-50">Yes, Certify & Complete</button>
         </div>
       `);
     }
 
-    function certifyAndProceed(assignmentId, targetAction) {
+    async function certifyAndProceed(assignmentId, targetAction) {
       const a = state.assignments.find(item => item.id === assignmentId);
-      if (!a) return;
-      (a.tasks || []).forEach(t => { t.done = true; });
-      closeModal(); patchAssignmentRow(a, { tasks: a.tasks });
+      const button = document.getElementById('certifyTasksButton');
+      if (!a || !button || button.disabled || roomTaskSavesInProgress.has(assignmentId)) return;
+      const previous = (a.tasks || []).map(task => ({ task, done: task.done }));
+      const token = {}, generation = sessionGeneration;
+      button.disabled = true; roomTaskSavesInProgress.set(assignmentId, token);
+      previous.forEach(({ task }) => { task.done = true; });
+      let saved = false;
+      try {
+        saved = await patchAssignmentRow(a, { tasks: a.tasks });
+      } catch (error) {
+        if (generation === sessionGeneration && !isLocked) showToast(`Could not save room tasks: ${error?.message || 'Check your connection.'}`);
+      } finally {
+        if (roomTaskSavesInProgress.get(assignmentId) === token) roomTaskSavesInProgress.delete(assignmentId);
+        button.disabled = false;
+        const current = state.assignments.find(item => item.id === assignmentId);
+        if (!saved && generation === sessionGeneration && !isLocked && current) {
+          if (current === a) { previous.forEach(({ task, done }) => { task.done = done; }); persistLocal(); }
+          render();
+        }
+      }
+      const current = state.assignments.find(item => item.id === assignmentId);
+      if (!saved || isLocked || generation !== sessionGeneration || !current) return;
+      if (document.getElementById('certifyTasksButton') !== button) { render(); return; }
+      if ((current.tasks || []).some(task => !task.done)) {
+        showToast('Room tasks changed while saving. Review them before completing the room.');
+        return;
+      }
+      closeModal();
       if (targetAction === 'INSPECT_COMPLETE') {
-        const a = state.assignments.find(item => item.id === assignmentId);
-        completeTurnoverAsInspector(assignmentId, a?.status === 'ARC');
+        completeTurnoverAsInspector(assignmentId, current.status === 'ARC');
       }
       else if (targetAction === 'O/C') openStayoverCompleteModal(assignmentId);
       else applyDirectStatus(assignmentId, targetAction);
@@ -4020,12 +4115,19 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     function openAddStandaloneTaskModal() {
       const assignableUsers = getAssignableUsers();
+      const sortedRooms = state.rooms.filter(r => !r.deletedAt).sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: 'base' }));
       openModal(`
         <div class="flex items-center justify-between border-b pb-2">
           <h3 class="font-bold text-base">Add General Task</h3>
           <button onclick="closeModal()" class="text-slate-400 text-xl px-2">&times;</button>
         </div>
         <div class="space-y-3">
+          <div>
+            <label for="standaloneTaskTracker" class="block text-xs font-semibold text-slate-700 mb-1">Tracker (Optional)</label>
+            <input id="standaloneTaskTracker" type="text" maxlength="80" placeholder="e.g., Stainless Steel"
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveNewStandaloneTask();}" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+            <p class="mt-1 text-xs text-slate-500">To update a tracker, select a room and match the tracker name's spelling and capitalization exactly.</p>
+          </div>
           <div>
             <label class="block text-xs font-semibold text-slate-700 mb-1">Task Description</label>
             <input id="standaloneTaskTitle" type="text" placeholder="e.g., Restock 2nd Floor linen closet..."
@@ -4038,24 +4140,35 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
               ${assignableUsers.map(u => `<option value="${u.id}">${esc(u.name)} (${esc(u.role)})</option>`).join('')}
             </select>
           </div>
+          <div>
+            <label for="standaloneTaskRoom" class="block text-xs font-semibold text-slate-700 mb-1">Room (Optional)</label>
+            <select id="standaloneTaskRoom" class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              <option value="">No room</option>
+              ${sortedRooms.map(r => `<option value="${esc(r.id)}">Room ${esc(r.number)}${r.type ? ` | ${esc(r.type)}` : ''}</option>`).join('')}
+            </select>
+          </div>
         </div>
         <div class="flex gap-2 pt-3 border-t">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold">Cancel</button>
           <button type="button" onclick="saveNewStandaloneTask()" class="flex-1 py-2.5 rounded-xl bg-sky-600 text-white text-xs font-bold">Add Task</button>
         </div>
       `);
-      setTimeout(() => document.getElementById('standaloneTaskTitle')?.focus(), 40);
+      setTimeout(() => document.getElementById('standaloneTaskTracker')?.focus(), 40);
     }
 
     async function saveNewStandaloneTask() {
       const title = document.getElementById('standaloneTaskTitle')?.value.trim();
+      const trackerName = document.getElementById('standaloneTaskTracker')?.value.trim() || '';
       const assignedTo = document.getElementById('standaloneTaskUser')?.value || null;
-      if (!title) return;
-      const taskObj = { id: uid('st'), boardEpoch: Number(state.boardEpoch) || 1, title, assignedTo, done: false, completedAt: null, completedBy: '' };
+      const roomId = document.getElementById('standaloneTaskRoom')?.value || null;
+      if (!title) { showToast('Please enter a task description.'); return; }
+      if (roomId && !state.rooms.some(room => room.id === roomId && !room.deletedAt)) { showToast('Please select an available room.'); return; }
+      const taskObj = { id: uid('st'), boardEpoch: Number(state.boardEpoch) || 1, title, trackerName, assignedTo, roomId, done: false, completedAt: null, completedBy: '' };
       const client = initSupabaseClient();
+      if (!client && roomId) { showToast('Connect to save a room-linked task.'); return; }
       if (client) {
         const { data, error } = await client.from('standalone_tasks')
-          .insert({ id: taskObj.id, board_epoch: taskObj.boardEpoch, title: taskObj.title, assigned_to: taskObj.assignedTo, done: false, completed_at: null, completed_by: '' })
+          .insert({ id: taskObj.id, board_epoch: taskObj.boardEpoch, title: taskObj.title, tracker_name: taskObj.trackerName || null, assigned_to: taskObj.assignedTo, room_id: taskObj.roomId, done: false, completed_at: null, completed_by: '' })
           .select('updated_at').single();
         if (error) { showToast('Failed to add task'); return; }
         if (data?.updated_at) {
@@ -4064,6 +4177,11 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         }
       }
       state.standaloneTasks.push(taskObj); persistLocal(); closeModal(); render(); showToast('Task added.');
+    }
+
+    function renderStandaloneTaskName(task) {
+      const room = task.roomId ? getRoom(task.roomId) : null;
+      return esc(`${task.trackerName ? `${task.trackerName} — ` : ''}${task.title}${task.roomId ? ` · ${room ? `Room ${room.number}` : 'Room unavailable'}` : ''}`);
     }
 
     function openMasterRoomModal(roomId = null) {
@@ -6936,6 +7054,12 @@ function getMaintLocationKey(ticket) {
       return '';
     }
 
+    function setHeaderToolsExpanded(expanded) {
+      headerToolsExpanded = Boolean(expanded);
+      document.getElementById('headerToolsWrap')?.classList.toggle('hidden', !headerToolsExpanded);
+      document.getElementById('headerMenuButton')?.setAttribute('aria-expanded', String(headerToolsExpanded));
+    }
+
     function renderHeader() {
       const user = getCurrentUser();
       const wideEventsLayout = state.workspaceMode === 'events' && canUseEvents(user);
@@ -6943,8 +7067,7 @@ function getMaintLocationKey(ticket) {
         el.classList.toggle('max-w-7xl', wideEventsLayout);
         el.classList.toggle('max-w-3xl', !wideEventsLayout);
       });
-      const toolsWrap = document.getElementById('headerToolsWrap');
-      if (toolsWrap) toolsWrap.classList.toggle('hidden', !(canUseRoomTrackers(user) || (canManageBoardAssignments(user) && ((canUseHousekeepingOps(user) && state.workspaceMode === 'housekeeping') || (state.workspaceMode === 'front_desk' && state.activeTab === 'fd_hk')))));
+      setHeaderToolsExpanded(headerToolsExpanded);
       document.getElementById('roomTrackersButton')?.classList.toggle('hidden', !canUseRoomTrackers(user));
       const sub = document.getElementById('headerSubtitle');
       if (sub) {
@@ -7184,6 +7307,8 @@ function getMaintLocationKey(ticket) {
         cancelNoteModal();
       } else if (maintLocationFilterKey) {
         closeMaintLocationPanel();
+      } else if (headerToolsExpanded) {
+        setHeaderToolsExpanded(false);
       } else if (navigationViews.length > 1) {
         navigationViews.pop();
         const previous = navigationViews[navigationViews.length - 1];
@@ -7348,7 +7473,7 @@ function getMaintLocationKey(ticket) {
       const canUndoCompleted = !supportCompletedView && !isSup && !isFD && !isHeldRoom(a) && ((isTurn && isCleanerMarkedDone(a) && !a.inspectorCompleted && a.status !== 'V/I') || (!isTurn && isStayoverCompletedAllViews(a)));
       const isNSCompleted = !isTurn && a.status === 'N/S';
       const assignableUsers = getAssignableUsers(a.assignedTo, HOUSEKEEPING_ROOM_ASSIGNABLE_ROLES);
-      const tasksReadOnly = supportCompletedView || stayoverLockedForSupport || cleanerViewingCompleted || isFD;
+      const tasksReadOnly = supportCompletedView || stayoverLockedForSupport || cleanerViewingCompleted || isFD || roomTaskSavesInProgress.has(a.id);
       const canManageTasks = !supportCompletedView && canManageRoomTasks(a, user);
       const canDeleteTasks = canManageTasks && isSuperuser(user);
       const canSwitchSection = canToggleRoomSection(a, user);
@@ -7432,7 +7557,7 @@ function getMaintLocationKey(ticket) {
               ${myRolledRooms.length ? `<div class="space-y-2">${myRolledRooms.map(a => renderCompactRoomRow(a, { allowExpand: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No assigned rolled rooms.</div>`}
             </div>
             <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">My General Tasks (${myTasks.length})</h3>
-              ${myTasks.length ? myTasks.map(t => `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs cursor-pointer"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} onchange="toggleStandaloneTask('${t.id}')" class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${esc(t.title)}</span></div><span class="text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">Task</span></label>`).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No general tasks assigned.</div>`}
+              ${myTasks.length ? myTasks.map(t => `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs cursor-pointer"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} ${standaloneTaskSavesInProgress.has(t.id) ? 'disabled' : ''} onchange="toggleStandaloneTask('${t.id}')" class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${renderStandaloneTaskName(t)}</span></div><span class="text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">Task</span></label>`).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No general tasks assigned.</div>`}
             </div>
           </div>`;
       }
@@ -7499,7 +7624,7 @@ function getMaintLocationKey(ticket) {
             ${oooRooms.length ? `<div class="space-y-2">${oooRooms.map(a => renderCompactRoomRow(a, { allowExpand: true, showAssigneeInline: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No unassigned rooms OOO matching filter.</div>`}
           </div>
           <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">General Tasks (${openStandalone.length})</h3>
-            ${openStandalone.length ? openStandalone.map(t => { const u = t.assignedTo ? getUser(t.assignedTo) : null; return `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs ${isFD ? '' : 'cursor-pointer'}"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} ${isFD ? 'disabled' : `onchange="toggleStandaloneTask('${t.id}')"`} class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${esc(t.title)}</span></div><span class="text-[11px] font-bold ${u ? 'text-slate-700 bg-slate-100' : 'text-red-700 bg-red-50'} px-2 py-0.5 rounded-full">${esc(u ? u.name : 'Unassigned')}</span></label>`; }).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No open general tasks.</div>`}
+            ${openStandalone.length ? openStandalone.map(t => { const u = t.assignedTo ? getUser(t.assignedTo) : null; return `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs ${isFD ? '' : 'cursor-pointer'}"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} ${isFD || standaloneTaskSavesInProgress.has(t.id) ? 'disabled' : `onchange="toggleStandaloneTask('${t.id}')"`} class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${renderStandaloneTaskName(t)}</span></div><span class="text-[11px] font-bold ${u ? 'text-slate-700 bg-slate-100' : 'text-red-700 bg-red-50'} px-2 py-0.5 rounded-full">${esc(u ? u.name : 'Unassigned')}</span></label>`; }).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No open general tasks.</div>`}
           </div>
         </div>`;
     }
@@ -7522,7 +7647,7 @@ function getMaintLocationKey(ticket) {
             ${rolledRooms.length ? `<div class="space-y-2">${rolledRooms.map(a => renderCompactRoomRow(a, { allowExpand: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No assigned rolled rooms.</div>`}
           </div>
           <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">General Tasks (${myTasks.length})</h3>
-            ${myTasks.length ? myTasks.map(t => `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs ${isFD ? '' : 'cursor-pointer'}"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} ${isFD ? 'disabled' : `onchange="toggleStandaloneTask('${t.id}')"`} class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${esc(t.title)}</span></div><span class="text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">Task</span></label>`).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No open tasks assigned to you.</div>`}
+            ${myTasks.length ? myTasks.map(t => `<label class="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2.5 shadow-xs ${isFD ? '' : 'cursor-pointer'}"><div class="flex items-center gap-2.5"><input type="checkbox" ${t.done ? 'checked' : ''} ${isFD || standaloneTaskSavesInProgress.has(t.id) ? 'disabled' : `onchange="toggleStandaloneTask('${t.id}')"`} class="w-4 h-4 rounded" /><span class="text-sm font-semibold text-slate-800">${renderStandaloneTaskName(t)}</span></div><span class="text-[11px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full">Task</span></label>`).join('') : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No open tasks assigned to you.</div>`}
           </div>
         </div>`;
     }
@@ -7538,7 +7663,7 @@ function getMaintLocationKey(ticket) {
           <h2 class="text-base font-extrabold text-slate-900">My Completed Today (${doneRooms.length + doneTasks.length})</h2>
           <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Turnovers (${doneTurnovers.length})</h3>${doneTurnovers.length ? `<div class="space-y-2">${doneTurnovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed turnovers yet today.</div>`}</div>
           <div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Stayovers (${doneStayovers.length})</h3>${doneStayovers.length ? `<div class="space-y-2">${doneStayovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed stayovers yet today.</div>`}</div>
-          ${doneTasks.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Tasks (${doneTasks.length})</h3>${doneTasks.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${esc(t.title)}</span><span class="text-emerald-700 font-bold">${esc(t.completedAt || 'Done')}</span></div>`).join('')}</div>` : ''}
+          ${doneTasks.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed Tasks (${doneTasks.length})</h3>${doneTasks.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${renderStandaloneTaskName(t)}</span><span class="text-emerald-700 font-bold">${esc(t.completedAt || 'Done')}</span></div>`).join('')}</div>` : ''}
         </div>`;
       }
       if (isSupport(user)) {
@@ -7553,7 +7678,7 @@ function getMaintLocationKey(ticket) {
       const inspectedTurnovers = state.assignments.filter(a => a.sectionType === 'Turnover' && !isHeldRoom(a) && (a.inspectorCompleted || a.status === 'V/I')).sort(compareRoomNumOnly);
       const completedStayovers = state.assignments.filter(a => a.sectionType === 'Stayover' && !isHeldRoom(a) && isStayoverCompletedAllViews(a)).sort(compareRoomNumOnly);
       const doneStandalone = state.standaloneTasks.filter(t => t.done);
-      return `<div class="space-y-4"><div class="space-y-2"><h2 class="text-base font-extrabold text-slate-900">Inspected / Completed Turnovers (${inspectedTurnovers.length})</h2>${inspectedTurnovers.length ? `<div class="space-y-2">${inspectedTurnovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showAssigneeInline: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No inspected turnovers yet.</div>`}</div><div class="space-y-2"><h2 class="text-base font-extrabold text-slate-900">Completed Stayovers (${completedStayovers.length})</h2>${completedStayovers.length ? `<div class="space-y-2">${completedStayovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showAssigneeInline: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed stayovers yet.</div>`}</div>${doneStandalone.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed General Tasks (${doneStandalone.length})</h3>${doneStandalone.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${esc(t.title)}</span><span class="text-emerald-700 font-bold">${esc(t.completedBy || '')}${t.completedAt ? ` · ${esc(t.completedAt)}` : ''}</span></div>`).join('')}</div>` : ''}</div>`;
+      return `<div class="space-y-4"><div class="space-y-2"><h2 class="text-base font-extrabold text-slate-900">Inspected / Completed Turnovers (${inspectedTurnovers.length})</h2>${inspectedTurnovers.length ? `<div class="space-y-2">${inspectedTurnovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showAssigneeInline: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No inspected turnovers yet.</div>`}</div><div class="space-y-2"><h2 class="text-base font-extrabold text-slate-900">Completed Stayovers (${completedStayovers.length})</h2>${completedStayovers.length ? `<div class="space-y-2">${completedStayovers.map(a => renderCompactRoomRow(a, { allowExpand: true, showAssigneeInline: true, showCompletedStamp: true })).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400">No completed stayovers yet.</div>`}</div>${doneStandalone.length ? `<div class="space-y-2"><h3 class="text-sm font-extrabold text-slate-800">Completed General Tasks (${doneStandalone.length})</h3>${doneStandalone.map(t => `<div class="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-2 text-xs"><span class="line-through text-slate-600 font-medium">${renderStandaloneTaskName(t)}</span><span class="text-emerald-700 font-bold">${esc(t.completedBy || '')}${t.completedAt ? ` · ${esc(t.completedAt)}` : ''}</span></div>`).join('')}</div>` : ''}</div>`;
     }
 
     function renderManagePropertyView() {
