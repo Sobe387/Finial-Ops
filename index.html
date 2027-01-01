@@ -466,6 +466,9 @@
     let notificationError = '';
     let notificationBaselineReady = false;
     let notificationWatermark = null;
+    let notificationSoundEnabled = null;
+    let notificationSoundRequest = 0;
+    let notificationSettingsSaving = false;
     let notificationAudioContext = null;
     let notificationAudioWarningShown = false;
     let sessionGeneration = 0;
@@ -603,6 +606,7 @@
     document.addEventListener('keydown', unlockNotificationAudio, { capture: true });
 
     function playNotificationSound() {
+      if (notificationSoundEnabled !== true) return;
       const context = notificationAudioContext;
       if (!context || context.state !== 'running') {
         if (!notificationAudioWarningShown) {
@@ -643,9 +647,42 @@
         (item.created_at === previous.created_at && item.id > previous.id);
     }
 
+    async function loadNotificationSoundPreference() {
+      const client = initStaffAuthClient(), staffId = currentAuthStaffId;
+      const generation = notificationGeneration, request = ++notificationSoundRequest;
+      notificationSoundEnabled = null;
+      try {
+        if (!client || !staffId || isLocked) throw new Error('Sign in and check your connection.');
+        const { data, error } = await client.rpc('my_notification_sound_enabled');
+        if (error) throw error;
+        if (typeof data !== 'boolean') throw new Error('The server returned an invalid sound setting.');
+        if (generation !== notificationGeneration || request !== notificationSoundRequest || isLocked || staffId !== currentAuthStaffId) return null;
+        notificationSoundEnabled = data;
+        return data;
+      } catch (error) {
+        if (generation !== notificationGeneration || request !== notificationSoundRequest || isLocked || staffId !== currentAuthStaffId) return null;
+        notificationSoundEnabled = null;
+        throw error;
+      }
+    }
+
+    async function refreshNotificationSoundPreference() {
+      if (!ENABLE_STAFF_NOTIFICATIONS || isLocked || !currentAuthStaffId) return;
+      const generation = notificationGeneration, staffId = currentAuthStaffId;
+      try {
+        await loadNotificationSoundPreference();
+      } catch (error) {
+        if (generation === notificationGeneration && !isLocked && staffId === currentAuthStaffId) {
+          console.error('Could not load notification sound setting:', error);
+          showToast('Could not load the notification sound setting. Sound is off until it can be loaded.');
+        }
+      }
+    }
+
     function stopStaffNotifications() {
       notificationGeneration++;
       notificationRequest++;
+      notificationSoundRequest++;
       if (notificationRefreshTimer) clearInterval(notificationRefreshTimer);
       notificationRefreshTimer = null;
       notificationItems = [];
@@ -653,6 +690,8 @@
       notificationError = '';
       notificationBaselineReady = false;
       notificationWatermark = null;
+      notificationSoundEnabled = null;
+      notificationSettingsSaving = false;
       notificationAudioWarningShown = false;
       renderNotificationBadge();
     }
@@ -678,7 +717,7 @@
         if (itemsResult.error || countResult.error) throw itemsResult.error || countResult.error;
         if (generation !== notificationGeneration || request !== notificationRequest || isLocked || staffId !== currentAuthStaffId) return;
         const items = itemsResult.data || [];
-        if (notificationBaselineReady && items.some(item => notificationIsNewer(item, notificationWatermark))) {
+        if (notificationSoundEnabled === true && notificationBaselineReady && items.some(item => notificationIsNewer(item, notificationWatermark))) {
           playNotificationSound();
         }
         if (items.length && notificationIsNewer(items[0], notificationWatermark)) {
@@ -699,6 +738,7 @@
     function startStaffNotifications() {
       stopStaffNotifications();
       if (!ENABLE_STAFF_NOTIFICATIONS) return;
+      refreshNotificationSoundPreference();
       refreshStaffNotifications();
       notificationRefreshTimer = setInterval(refreshStaffNotifications, 30000);
     }
@@ -1814,7 +1854,10 @@
     document.addEventListener('visibilitychange', () => {
       if (isLocked) return;
       if (document.visibilityState === 'hidden') unsubscribeAllChannels();
-      else if (document.visibilityState === 'visible') { syncActiveViewAndSubscription(); refreshStaffNotifications(); }
+      else if (document.visibilityState === 'visible') {
+        syncActiveViewAndSubscription();
+        refreshNotificationSoundPreference().then(() => refreshStaffNotifications());
+      }
     });
     window.addEventListener('pagehide', () => { unsubscribeAllChannels(); });
 function getActiveUsers() { const a = state.users.filter(u => u.active !== false); return a.length ? a : state.users; }
@@ -2163,7 +2206,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
               <p class="text-xs text-slate-600"><strong>Username:</strong> ${esc(profile.username)}</p>
               <p class="text-[11px] text-slate-500">Contact a Superuser for account help.</p>
             </div>
-            ${profile.role === 'Superuser' ? `<button type="button" onclick="openNotificationSettings()" class="w-full py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold">Notification Settings</button>` : ''}
+            <button type="button" onclick="openNotificationSettings()" class="w-full py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold">Notification Settings</button>
             <form onsubmit="event.preventDefault();saveMyContact();" class="space-y-2">
               <h4 class="text-sm font-bold text-slate-900">Contact details</h4>
               <label for="settingsContactEmail" class="block text-xs font-semibold text-slate-700">Email (optional)</label>
@@ -2204,28 +2247,39 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function openNotificationSettings() {
       const client = initStaffAuthClient();
-      if (!client || !currentAuthStaffId || isLocked || !isSuperuser()) {
-        showToast('Sign in as a Superuser to manage notification settings.');
+      if (!client || !currentAuthStaffId || isLocked) {
+        showToast('Sign in to manage notification settings.');
         return;
       }
-      const generation = notificationGeneration, staffId = currentAuthStaffId;
+      if (notificationSettingsSaving) {
+        showToast('Notification settings are still being saved.');
+        return;
+      }
+      const generation = notificationGeneration, staffId = currentAuthStaffId, superuser = isSuperuser();
       openModal('<p id="notificationSettingsLoading" class="py-6 text-center text-sm">Loading notification settings...</p>');
       const loading = document.getElementById('notificationSettingsLoading');
       try {
-        const { data, error } = await client.rpc('my_notification_settings');
-        if (error) throw error;
+        const [soundEnabled, eventSettings] = await Promise.all([
+          loadNotificationSoundPreference(),
+          superuser ? client.rpc('my_notification_settings') : Promise.resolve({ data: null, error: null })
+        ]);
+        if (eventSettings.error) throw eventSettings.error;
         if (generation !== notificationGeneration || isLocked || staffId !== currentAuthStaffId ||
             document.getElementById('notificationSettingsLoading') !== loading) return;
-        if (!Array.isArray(data)) throw new Error('Invalid notification settings returned by the server.');
+        if (typeof soundEnabled !== 'boolean' || (superuser && !Array.isArray(eventSettings.data))) {
+          throw new Error('Invalid or changed notification settings. Please try again.');
+        }
         openModal(`
           <div class="flex items-center justify-between border-b pb-2">
             <h3 class="font-bold text-base">Notification Settings</h3>
             <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close settings">&times;</button>
           </div>
-          <p class="text-xs text-slate-600">Choose which event notifications you receive. All are enabled by default. Tickets assigned to you are always included.</p>
           <form id="notificationSettingsForm" onsubmit="event.preventDefault();saveNotificationSettings();" class="space-y-3">
+            <label class="flex items-center gap-2 text-sm"><input id="notificationSoundEnabled" type="checkbox" ${soundEnabled ? 'checked' : ''} /> Play in-app notification sound</label>
+            <p class="text-xs text-slate-600">This does not change device-push sounds.</p>
+            ${superuser ? `<p class="text-xs text-slate-600">Choose which event notifications you receive. All are enabled by default. Tickets assigned to you are always included.</p>
             <div class="space-y-2">${SUPERUSER_NOTIFICATION_OPTIONS.map(([kind, label]) => `
-              <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="notification-setting" value="${esc(kind)}" ${data.includes(kind) ? '' : 'checked'} /> ${esc(label)}</label>`).join('')}</div>
+              <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="notification-setting" value="${esc(kind)}" ${eventSettings.data.includes(kind) ? '' : 'checked'} /> ${esc(label)}</label>`).join('')}</div>` : ''}
             <p id="notificationSettingsNotice" class="hidden text-xs" role="status"></p>
             <button type="submit" class="w-full py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Save Notification Settings</button>
             <button type="button" onclick="openUserSettings()" class="w-full py-2 rounded-xl border border-slate-300 text-xs font-bold">Back to Settings</button>
@@ -2240,25 +2294,43 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function saveNotificationSettings() {
       const client = initStaffAuthClient(), form = document.getElementById('notificationSettingsForm');
-      if (!client || !form || !currentAuthStaffId || isLocked || !isSuperuser()) {
-        showToast('Sign in as a Superuser to save notification settings.');
+      const soundInput = document.getElementById('notificationSoundEnabled');
+      if (!client || !form || !soundInput || !currentAuthStaffId || isLocked) {
+        showToast('Sign in to save notification settings.');
+        return;
+      }
+      if (notificationSettingsSaving) {
+        showToast('Notification settings are still being saved.');
         return;
       }
       const generation = notificationGeneration, staffId = currentAuthStaffId;
-      const disabled = Array.from(form.querySelectorAll('.notification-setting:not(:checked)')).map(input => input.value);
+      const disabled = isSuperuser() ? Array.from(form.querySelectorAll('.notification-setting:not(:checked)')).map(input => input.value) : null;
+      const soundEnabled = soundInput.checked;
       const button = form.querySelector('button[type="submit"]'), notice = document.getElementById('notificationSettingsNotice');
+      if (!button || button.disabled) return;
       button.disabled = true;
+      notificationSettingsSaving = true;
+      notificationSoundRequest++;
       try {
-        const { error } = await client.rpc('save_my_notification_settings', { p_disabled_kinds: disabled });
+        const { error } = await client.rpc('save_my_notification_preferences', { p_sound_enabled: soundEnabled, p_disabled_kinds: disabled });
         if (error) throw error;
-        if (generation !== notificationGeneration || isLocked || staffId !== currentAuthStaffId || document.getElementById('notificationSettingsForm') !== form) return;
-        notice.className = 'text-xs text-emerald-700';
-        notice.textContent = 'Notification settings saved.';
+        if (generation !== notificationGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        notificationSoundRequest++;
+        notificationSoundEnabled = soundEnabled;
+        notificationAudioWarningShown = false;
+        if (document.getElementById('notificationSettingsForm') === form && notice) {
+          notice.className = 'text-xs text-emerald-700';
+          notice.textContent = 'Notification settings saved.';
+        }
       } catch (error) {
-        if (generation !== notificationGeneration || document.getElementById('notificationSettingsForm') !== form) return;
-        notice.className = 'text-xs text-red-700';
-        notice.textContent = `Could not save notification settings: ${error?.message || 'Check your connection.'}`;
+        if (generation !== notificationGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        const message = `Could not save notification settings: ${error?.message || 'Check your connection.'}`;
+        if (document.getElementById('notificationSettingsForm') === form && notice) {
+          notice.className = 'text-xs text-red-700';
+          notice.textContent = message;
+        } else showToast(message);
       } finally {
+        if (generation === notificationGeneration) notificationSettingsSaving = false;
         if (document.getElementById('notificationSettingsForm') === form) button.disabled = false;
       }
     }
@@ -5203,7 +5275,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const { data, error } = await client.rpc('list_room_trackers');
         if (error) throw error;
         if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.today || '') ||
-            !['trackers', 'entries', 'rooms', 'staff'].every(key => Array.isArray(data[key]))) {
+            !['trackers', 'entries', 'counts', 'rooms', 'staff'].every(key => Array.isArray(data[key]))) {
           throw new Error('The server returned an invalid tracker sheet.');
         }
         if (request !== roomTrackerRequest || generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId) return false;
@@ -5237,12 +5309,13 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       }
       const { trackers, rooms, entries } = roomTrackerData;
       const entryMap = new Map(entries.map(entry => [`${entry.tracker_id}:${entry.room_id}`, entry]));
+      const countMap = new Map((roomTrackerData.counts || []).map(entry => [`${entry.tracker_id}:${entry.room_id}`, entry.count]));
       const today = roomTrackerData.today;
       const sortedRooms = [...rooms].sort((a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true, sensitivity: 'base' }));
       return `<div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div><h2 class="text-lg font-extrabold">Room Trackers</h2>
-            <p class="text-xs text-slate-600">Select a cell to record completed work. Red means missing or due.</p></div>
+            <p class="text-xs text-slate-600">Select a date tracker cell to record work. Instance trackers count completed room-linked general tasks and tickets.</p></div>
           <div class="flex gap-2">
             <button type="button" onclick="refreshRoomTrackers()" ${roomTrackerLoading ? 'disabled' : ''} class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold disabled:opacity-50">Refresh</button>
             ${isSuperuser() ? '<button type="button" onclick="openRoomTrackerManager()" class="px-3 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Manage Trackers</button>' : ''}
@@ -5254,10 +5327,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
             <table class="w-full text-left text-xs border-collapse">
               <thead><tr class="bg-slate-100"><th scope="col" class="sticky left-0 bg-slate-100 p-2 border-b z-10">Room</th>
                 ${trackers.map(tracker => `<th scope="col" class="min-w-[155px] p-2 border-b border-l">
-                  ${esc(tracker.name)}${tracker.interval_days ? `<span class="block font-normal text-slate-500">Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket' : ''}</span>` : ''}
+                  ${esc(tracker.name)}${tracker.tracking_mode === 'instance' ? '<span class="block font-normal text-slate-500">Instances</span>' : tracker.interval_days ? `<span class="block font-normal text-slate-500">Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket' : ''}</span>` : ''}
                 </th>`).join('')}</tr></thead>
               <tbody>${sortedRooms.map(room => `<tr><th scope="row" class="sticky left-0 bg-white p-2 border-b z-10">${esc(room.number)}</th>
                 ${trackers.map(tracker => {
+                  if (tracker.tracking_mode === 'instance') {
+                    const count = countMap.get(`${tracker.id}:${room.id}`) || 0;
+                    return `<td class="border-b border-l p-3 align-top bg-sky-50"><span class="font-bold">${esc(count)} ${Number(count) === 1 ? 'instance' : 'instances'}</span></td>`;
+                  }
                   const entry = entryMap.get(`${tracker.id}:${room.id}`);
                   const due = getRoomTrackerDueDate(entry, tracker), overdue = !entry || (due && today >= due);
                   return `<td class="border-b border-l p-1 align-top ${overdue ? 'bg-red-50' : 'bg-emerald-50'}">
@@ -5280,6 +5357,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       const tracker = roomTrackerData.trackers.find(item => item.id === trackerId);
       const room = roomTrackerData.rooms.find(item => item.id === roomId);
       const entry = roomTrackerData.entries.find(item => item.tracker_id === trackerId && item.room_id === roomId);
+      if (tracker?.tracking_mode === 'instance') { showToast('Instance counts are updated by completed room-linked general tasks and tickets.'); return; }
       if (!tracker || !room || (editExisting && !entry)) { showToast('This tracker or room is no longer available. Refresh and try again.'); return; }
       const today = roomTrackerData.today;
       openModal(`
@@ -5341,7 +5419,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
           <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close">&times;</button></div>
         <p class="text-xs text-slate-600">Timers are optional. Automatic tickets are created when the timer expires.</p>
         <div class="space-y-2">${roomTrackerData.trackers.map(tracker => `<div class="flex items-center justify-between gap-2 p-2 border rounded-lg">
-          <div class="min-w-0"><span class="font-bold text-sm">${esc(tracker.name)}</span><p class="text-xs text-slate-500">${tracker.interval_days ? `Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket on' : ''}` : 'No timer'}</p></div>
+          <div class="min-w-0"><span class="font-bold text-sm">${esc(tracker.name)}</span><p class="text-xs text-slate-500">${tracker.tracking_mode === 'instance' ? 'Instance tracker' : tracker.interval_days ? `Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket on' : ''}` : 'No timer'}</p></div>
           <div class="flex gap-2 shrink-0">
             <button type="button" data-id="${esc(tracker.id)}" onclick="openRoomTrackerType(this.dataset.id)" class="px-2 py-2 border rounded-lg text-xs font-bold">Edit</button>
             <button type="button" id="trackerDelete-${esc(tracker.id)}" data-id="${esc(tracker.id)}" onclick="deleteRoomTrackerType(this)" class="px-2 py-2 border border-red-300 text-red-800 rounded-lg text-xs font-bold">Delete</button>
@@ -5353,38 +5431,55 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!isSuperuser() || !roomTrackerData) return;
       const tracker = id ? roomTrackerData.trackers.find(item => item.id === id) : null;
       if (id && !tracker) { showToast('Tracker not found. Refresh and try again.'); return; }
+      const isInstance = tracker?.tracking_mode === 'instance';
       openModal(`
         <div class="flex items-center justify-between border-b pb-2"><h3 class="font-bold text-base">${tracker ? 'Edit' : 'Add'} Tracker</h3>
           <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close">&times;</button></div>
         <label for="trackerTypeName" class="block text-xs font-bold">Tracker name</label>
         <input id="trackerTypeName" maxlength="80" value="${esc(tracker?.name || '')}" class="w-full border rounded-lg px-3 py-2 text-sm" />
+        <label for="trackerTypeMode" class="block text-xs font-bold">Tracker type</label>
+        <select id="trackerTypeMode" onchange="toggleRoomTrackerTypeMode()" ${tracker ? 'disabled' : ''} class="w-full border rounded-lg px-3 py-2 text-sm">
+          <option value="date" ${!isInstance ? 'selected' : ''}>Date and person</option>
+          <option value="instance" ${isInstance ? 'selected' : ''}>Instance tracker</option>
+        </select>
+        ${tracker ? '<p class="text-xs text-slate-500">Tracker type cannot be changed after creation.</p>' : ''}
+        <div id="trackerTimerFields" class="space-y-2 ${isInstance ? 'hidden' : ''}">
         <label for="trackerTypeDays" class="block text-xs font-bold">Timer in days (optional)</label>
         <input id="trackerTypeDays" type="number" min="1" max="36500" step="1" value="${esc(tracker?.interval_days || '')}" class="w-full border rounded-lg px-3 py-2 text-sm" />
         <label class="flex gap-2 items-start text-xs"><input id="trackerTypeAuto" type="checkbox" ${tracker?.auto_ticket ? 'checked' : ''} />
           Automatically create an unassigned maintenance ticket and notify Superusers when due.</label>
         <p class="text-xs text-slate-500">Turning this on can create tickets for existing overdue entries.</p>
+        </div>
+        <p id="trackerInstanceHelp" class="text-xs text-slate-500 ${isInstance ? '' : 'hidden'}">Counts completed room-linked general tasks and tickets. Instance trackers do not use timers.</p>
         <div class="flex gap-2 pt-2 border-t"><button type="button" onclick="openRoomTrackerManager()" class="flex-1 py-2 rounded-xl border text-xs font-bold">Back</button>
           <button id="trackerSaveType" type="button" data-id="${esc(id)}" onclick="saveRoomTrackerType(this)" class="flex-1 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Save</button></div>`);
+    }
+
+    function toggleRoomTrackerTypeMode() {
+      const isInstance = document.getElementById('trackerTypeMode')?.value === 'instance';
+      document.getElementById('trackerTimerFields')?.classList.toggle('hidden', isInstance);
+      document.getElementById('trackerInstanceHelp')?.classList.toggle('hidden', !isInstance);
     }
 
     function saveRoomTrackerType(button) {
       if (!isSuperuser()) return;
       const name = document.getElementById('trackerTypeName')?.value.trim() || '';
-      const rawDays = document.getElementById('trackerTypeDays')?.value || '';
+      const mode = document.getElementById('trackerTypeMode')?.value || 'date';
+      const rawDays = mode === 'instance' ? '' : (document.getElementById('trackerTypeDays')?.value || '');
       const days = rawDays ? Number(rawDays) : null;
-      const auto = Boolean(document.getElementById('trackerTypeAuto')?.checked);
-      if (!name || (rawDays && (!Number.isInteger(days) || days < 1 || days > 36500)) || (auto && !days)) {
+      const auto = mode === 'instance' ? false : Boolean(document.getElementById('trackerTypeAuto')?.checked);
+      if (!name || !['date', 'instance'].includes(mode) || (rawDays && (!Number.isInteger(days) || days < 1 || days > 36500)) || (auto && !days)) {
         showToast('Enter a name and a valid timer before enabling automatic tickets.'); return;
       }
-      runRoomTrackerMutation(button, 'save_room_tracker_type', {
-        p_id: button.dataset.id || null, p_name: name, p_interval_days: days, p_auto_ticket: auto
+      runRoomTrackerMutation(button, 'save_room_tracker_type_v2', {
+        p_id: button.dataset.id || null, p_name: name, p_interval_days: days, p_auto_ticket: auto, p_tracking_mode: mode
       }, 'Tracker saved.');
     }
 
     function deleteRoomTrackerType(button) {
       if (!isSuperuser() || !roomTrackerData) return;
       const tracker = roomTrackerData.trackers.find(item => item.id === button.dataset.id);
-      if (!tracker || !confirm(`Permanently delete "${tracker.name}" and all its room entries? Existing maintenance tickets will remain.`)) return;
+      if (!tracker || !confirm(`Permanently delete "${tracker.name}" and all its room entries and counts? Existing maintenance tickets will remain.`)) return;
       runRoomTrackerMutation(button, 'delete_room_tracker_type', { p_id: tracker.id }, 'Tracker deleted.');
     }
 
