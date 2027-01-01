@@ -104,6 +104,7 @@
       </div>
     </div>
     <div id="headerToolsWrap" class="hidden max-w-3xl mx-auto px-3 pb-2 flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-700/70 pt-2">
+      <button id="roomTrackersButton" type="button" onclick="handleOpenRoomTrackers()" class="hidden bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-bold px-3 py-2 rounded-lg">Room Trackers</button>
       <button id="clearDayBtn" onclick="clearDay()" class="hidden bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">Clear Day</button>
       <button id="eodBtn" onclick="openEODReport()" class="hidden bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold px-2 py-1.5 rounded-lg">EOD Report</button>
     </div>
@@ -191,7 +192,8 @@
       ['room_rolled', 'Room Rolled changes'],
       ['maintenance_assignment', 'Maintenance ticket assigned'],
       ['maintenance_updated', 'Maintenance ticket updated'],
-      ['maintenance_completed', 'Maintenance ticket completed']
+      ['maintenance_completed', 'Maintenance ticket completed'],
+      ['room_tracker_due', 'Room tracker ticket created']
     ];
     const LCO_TIMES = ['11:30 AM', '12:00 PM', '12:30 PM', '1:00 PM', '1:30 PM', '2:00 PM', '2:30 PM', '3:00 PM'];
     const ORDER_STATUSES = ['Needed', 'In Cart', 'Ordered', 'Delayed', 'Back-Order', 'Received', 'Not Arrived', 'Wishlist'];
@@ -427,6 +429,11 @@
     let scheduleEditSnapshot = null;
     let scheduleDeleteInProgress = false;
     let scheduleDefaultSelectionPending = true;
+    let roomTrackerData = null;
+    let roomTrackerError = '';
+    let roomTrackerLoading = false;
+    let roomTrackerRequest = 0;
+    let roomTrackerLocalDay = '';
     let navigationViews = [];
     let navigationSentinelId = null;
     let isLocked = true;
@@ -471,6 +478,13 @@
     let syncStatus = 'idle';
 
     window.setInterval(() => {
+      if (!isLocked && state.activeTab === 'room_trackers' && roomTrackerData && !roomTrackerLoading) {
+        const propertyDay = getRoomTrackerToday();
+        if (roomTrackerLocalDay && propertyDay !== roomTrackerLocalDay) {
+          roomTrackerLocalDay = propertyDay;
+          refreshRoomTrackers();
+        }
+      }
       const currentDate = getLocalYmd();
       if (currentDate === routineDateForRefresh) return;
       routineDateForRefresh = currentDate;
@@ -706,7 +720,7 @@
               <span>${esc(new Date(item.created_at).toLocaleString())}</span>
               ${item.read_at ? '<span>Read</span>' : `<button type="button" data-notification-id="${esc(item.id)}" onclick="markNotificationRead(this.dataset.notificationId)" class="font-bold text-sky-700">Mark read</button>`}
             </div>
-            ${item.kind === 'maintenance_assignment' ? `<button type="button" data-ticket-id="${esc(item.resource_id)}" onclick="openTicketFromNotification(this.dataset.ticketId)" class="mt-2 text-xs font-bold text-sky-700">Open ticket</button>` : ''}
+            ${['maintenance_assignment', 'room_tracker_due'].includes(item.kind) ? `<button type="button" data-ticket-id="${esc(item.resource_id)}" data-kind="${esc(item.kind)}" onclick="openTicketFromNotification(this.dataset.ticketId, this.dataset.kind)" class="mt-2 text-xs font-bold text-sky-700">Open ticket</button>` : ''}
           </div>`).join('')}</div>` : `<p class="text-sm text-slate-500">${notificationError ? 'Notifications could not be loaded.' : 'No notifications yet.'}</p>`}
       `);
     }
@@ -765,7 +779,7 @@
       await refreshStaffNotifications();
     }
 
-    async function openTicketFromNotification(id) {
+    async function openTicketFromNotification(id, kind = 'maintenance_assignment') {
       if (!canUseMaintenanceOps()) { showToast('Maintenance Ops is not available for your role.'); return; }
       closeModal();
       handleOpenMaintenanceOps();
@@ -781,8 +795,8 @@
       render();
       document.getElementById(`maint-ticket-${id}`)?.scrollIntoView({ block: 'center' });
       try {
-        const ids = await unreadResourceNotificationIds('maintenance_assignment', id);
-        await clearSeenNotifications('maintenance_assignment', id, ids);
+        const ids = await unreadResourceNotificationIds(kind, id);
+        await clearSeenNotifications(kind, id, ids);
       } catch (error) {
         showToast(`Could not clear ticket notifications: ${error?.message || 'Check your connection.'}`);
       }
@@ -1687,12 +1701,22 @@
 
     async function syncActiveViewAndSubscription(forceResubscribe = false) {
       const client = initSupabaseClient();
-      if (!client) { syncStatus = 'local'; updateSyncIndicator(); return; }
+      if (!client) {
+        if (state.activeTab === 'room_trackers') await refreshRoomTrackers();
+        else { syncStatus = 'local'; updateSyncIndicator(); }
+        return;
+      }
       if (isLocked) { unsubscribeAllChannels(); syncStatus = 'idle'; updateSyncIndicator(); return; }
       if (forceResubscribe) unsubscribeAllChannels();
 
       const user = getCurrentUser(), tab = state.activeTab;
       syncStatus = 'syncing'; updateSyncIndicator();
+
+      if (tab === 'room_trackers') {
+        unsubscribeAllChannels();
+        if (canUseRoomTrackers(user)) await refreshRoomTrackers();
+        return;
+      }
 
       const metaRes = await fetchBoardMeta();
       const needRooms = !state.rooms.length || !state.lastRoomsSync || metaRes?.roomsChanged;
@@ -1801,6 +1825,9 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
     function canUseMaintenanceOps(u = getCurrentUser()) { return MAINTENANCE_OPS_ROLES.includes(u?.role); }
     function canUseFrontDeskDispatch(u = getCurrentUser()) { return FRONT_DESK_DISPATCH_ROLES.includes(u?.role); }
     function canUseEvents(u = getCurrentUser()) { return EVENTS_ACCESS_ROLES.includes(u?.role); }
+    function canUseRoomTrackers(u = getCurrentUser()) {
+      return ['Inspector', 'Front Desk', 'Maintenance', 'Maint Supervisor', 'Superuser'].includes(u?.role);
+    }
     function isFrontDeskRole(u = getCurrentUser()) { return u?.role === 'Front Desk'; }
     function canPauseMaintTicket(u = getCurrentUser()) { return u?.role === 'Maint Supervisor' || u?.role === 'Front Desk' || u?.role === 'Superuser'; }
     function canEditMaintDueDate(u = getCurrentUser()) { return u?.role === 'Maint Supervisor' || u?.role === 'Front Desk' || u?.role === 'Superuser'; }
@@ -1842,6 +1869,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     async function lockBoard() {
       isLocked = true; maintLocationFilterKey = null;
+      roomTrackerRequest++; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = false;
       navigationViews = [];
       navigationSentinelId = null;
       stopStaffNotifications();
@@ -1980,6 +2008,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
 
     function completeUserSwitch(chosen, routeToDashboard = true) {
       if (!chosen) return;
+      roomTrackerRequest++; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = false;
       navigationViews = [];
       navigationSentinelId = uid('nav');
       state.currentUserId = chosen.id;
@@ -2035,6 +2064,14 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       if (!scheduleEditMode) scheduleDefaultSelectionPending = true;
       state.workspaceMode = 'schedule'; state.activeTab = 'schedule';
       expandedIds.clear(); maintLocationFilterKey = null;
+      persistLocal(); render(); syncActiveViewAndSubscription();
+    }
+
+    function handleOpenRoomTrackers() {
+      if (isLocked || !canUseRoomTrackers()) { showToast('Room Trackers is not available for your role.'); return; }
+      if (state.workspaceMode === 'room_trackers') return;
+      state.workspaceMode = 'room_trackers'; state.activeTab = 'room_trackers';
+      maintLocationFilterKey = null; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = true;
       persistLocal(); render(); syncActiveViewAndSubscription();
     }
 
@@ -4979,6 +5016,216 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
       showToast(client ? 'Event cancelled.' : 'Event cancelled on this device only; Supabase is unavailable.');
     }
 
+    function getRoomTrackerToday(date = new Date()) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit'
+      }).formatToParts(date);
+      const value = type => parts.find(part => part.type === type)?.value;
+      return `${value('year')}-${value('month')}-${value('day')}`;
+    }
+
+    function getRoomTrackerDueDate(entry, tracker) {
+      if (!entry || !tracker.interval_days) return '';
+      const [year, month, day] = entry.completed_on.split('-').map(Number);
+      return new Date(Date.UTC(year, month - 1, day + tracker.interval_days)).toISOString().slice(0, 10);
+    }
+
+    async function refreshRoomTrackers() {
+      if (isLocked || !canUseRoomTrackers()) return false;
+      const client = initStaffAuthClient(), staffId = currentAuthStaffId;
+      const request = ++roomTrackerRequest, generation = sessionGeneration;
+      roomTrackerLoading = true; roomTrackerError = '';
+      if (state.activeTab === 'room_trackers') safeRenderFromRemote();
+      try {
+        if (!client || !staffId) throw new Error('Sign in and check your connection.');
+        const { data, error } = await client.rpc('list_room_trackers');
+        if (error) throw error;
+        if (!data || !/^\d{4}-\d{2}-\d{2}$/.test(data.today || '') ||
+            !['trackers', 'entries', 'rooms', 'staff'].every(key => Array.isArray(data[key]))) {
+          throw new Error('The server returned an invalid tracker sheet.');
+        }
+        if (request !== roomTrackerRequest || generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId) return false;
+        roomTrackerData = data;
+        roomTrackerLocalDay = getRoomTrackerToday();
+        roomTrackerError = '';
+        syncStatus = 'idle';
+        return true;
+      } catch (error) {
+        if (request !== roomTrackerRequest || generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId) return false;
+        roomTrackerError = error?.message || 'Could not load Room Trackers.';
+        console.error('Could not load Room Trackers:', error);
+        syncStatus = 'error';
+        return false;
+      } finally {
+        if (request === roomTrackerRequest && generation === sessionGeneration && !isLocked && staffId === currentAuthStaffId) {
+          roomTrackerLoading = false;
+          updateSyncIndicator();
+          if (state.activeTab === 'room_trackers') safeRenderFromRemote();
+        }
+      }
+    }
+
+    function renderRoomTrackersView() {
+      if (!roomTrackerData) {
+        return `<div class="bg-white border rounded-2xl p-6 text-center space-y-3">
+          <h2 class="font-extrabold">Room Trackers</h2>
+          <p class="text-sm ${roomTrackerError ? 'text-red-700' : 'text-slate-500'}">${esc(roomTrackerError || 'Loading trackers...')}</p>
+          ${roomTrackerError ? '<button type="button" onclick="refreshRoomTrackers()" class="px-4 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Try Again</button>' : ''}
+        </div>`;
+      }
+      const { trackers, rooms, entries } = roomTrackerData;
+      const entryMap = new Map(entries.map(entry => [`${entry.tracker_id}:${entry.room_id}`, entry]));
+      const today = roomTrackerData.today;
+      const sortedRooms = [...rooms].sort((a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true, sensitivity: 'base' }));
+      return `<div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div><h2 class="text-lg font-extrabold">Room Trackers</h2>
+            <p class="text-xs text-slate-600">Select a cell to record completed work. Red means missing or due.</p></div>
+          <div class="flex gap-2">
+            <button type="button" onclick="refreshRoomTrackers()" ${roomTrackerLoading ? 'disabled' : ''} class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold disabled:opacity-50">Refresh</button>
+            ${isSuperuser() ? '<button type="button" onclick="openRoomTrackerManager()" class="px-3 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Manage Trackers</button>' : ''}
+          </div>
+        </div>
+        ${roomTrackerError ? `<p role="alert" class="text-xs text-red-700">Refresh failed: ${esc(roomTrackerError)}. Showing previously loaded data.</p>` : ''}
+        ${!trackers.length ? '<p class="text-sm text-slate-500">No trackers are configured.</p>' : !rooms.length ? '<p class="text-sm text-slate-500">No active rooms are available.</p>' : `
+          <div class="overflow-x-auto border rounded-xl">
+            <table class="w-full text-left text-xs border-collapse">
+              <thead><tr class="bg-slate-100"><th scope="col" class="sticky left-0 bg-slate-100 p-2 border-b z-10">Room</th>
+                ${trackers.map(tracker => `<th scope="col" class="min-w-[155px] p-2 border-b border-l">
+                  ${esc(tracker.name)}${tracker.interval_days ? `<span class="block font-normal text-slate-500">Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket' : ''}</span>` : ''}
+                </th>`).join('')}</tr></thead>
+              <tbody>${sortedRooms.map(room => `<tr><th scope="row" class="sticky left-0 bg-white p-2 border-b z-10">${esc(room.number)}</th>
+                ${trackers.map(tracker => {
+                  const entry = entryMap.get(`${tracker.id}:${room.id}`);
+                  const due = getRoomTrackerDueDate(entry, tracker), overdue = !entry || (due && today >= due);
+                  return `<td class="border-b border-l p-1 align-top ${overdue ? 'bg-red-50' : 'bg-emerald-50'}">
+                    <button type="button" data-tracker-id="${esc(tracker.id)}" data-room-id="${esc(room.id)}"
+                      onclick="openRoomTrackerEntry(this.dataset.trackerId, this.dataset.roomId, false)"
+                      class="w-full min-h-[48px] text-left rounded-lg px-2 py-1 hover:bg-white/70">
+                      ${entry ? `<span class="block font-bold">${esc(entry.completed_on)}</span><span class="block break-words">${esc(entry.completed_by)}</span>` : '<span class="font-bold text-red-800">No record</span>'}
+                      ${due ? `<span class="block ${overdue ? 'font-bold text-red-800' : 'text-slate-600'}">${overdue ? 'Due' : 'Due on'} ${esc(due)}</span>` : ''}
+                    </button>
+                    ${isSuperuser() && entry ? `<button type="button" data-tracker-id="${esc(tracker.id)}" data-room-id="${esc(room.id)}" onclick="openRoomTrackerEntry(this.dataset.trackerId, this.dataset.roomId, true)" class="px-2 pb-1 text-sky-800 font-bold underline">Edit</button>` : ''}
+                  </td>`;
+                }).join('')}</tr>`).join('')}</tbody>
+            </table>
+          </div>`}
+      </div>`;
+    }
+
+    function openRoomTrackerEntry(trackerId, roomId, editExisting) {
+      if (!roomTrackerData || !canUseRoomTrackers() || (editExisting && !isSuperuser())) return;
+      const tracker = roomTrackerData.trackers.find(item => item.id === trackerId);
+      const room = roomTrackerData.rooms.find(item => item.id === roomId);
+      const entry = roomTrackerData.entries.find(item => item.tracker_id === trackerId && item.room_id === roomId);
+      if (!tracker || !room || (editExisting && !entry)) { showToast('This tracker or room is no longer available. Refresh and try again.'); return; }
+      const today = roomTrackerData.today;
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2"><h3 class="font-bold text-base">${editExisting ? 'Edit' : 'Record'} ${esc(tracker.name)} · Room ${esc(room.number)}</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close">&times;</button></div>
+        <p class="text-xs text-slate-600">Saving replaces the latest entry. Open maintenance tickets must be resolved separately.</p>
+        <label for="trackerPerson" class="block text-xs font-bold">Who completed the work?</label>
+        <input id="trackerPerson" list="trackerStaffNames" maxlength="120" value="${esc(editExisting ? entry.completed_by : '')}" placeholder="Choose or type a name" class="w-full border rounded-lg px-3 py-2 text-sm" />
+        <datalist id="trackerStaffNames">${roomTrackerData.staff.map(person => `<option value="${esc(person.name)}"></option>`).join('')}</datalist>
+        ${isSuperuser() ? `<label for="trackerDate" class="block text-xs font-bold">Completion date</label>
+          <input id="trackerDate" type="date" max="${esc(today)}" value="${esc(editExisting ? entry.completed_on : today)}" class="w-full border rounded-lg px-3 py-2 text-sm" />`
+          : `<p class="text-xs text-slate-600">Completion date: ${esc(today)} (Alabama time)</p>`}
+        <div class="flex gap-2 pt-2 border-t">
+          <button type="button" onclick="closeModal()" class="flex-1 py-2 rounded-xl border text-xs font-bold">Cancel</button>
+          <button id="trackerSaveEntry" type="button" data-tracker-id="${esc(trackerId)}" data-room-id="${esc(roomId)}" data-cycle="${esc(entry?.cycle_id || '')}"
+            onclick="saveRoomTrackerEntry(this)" class="flex-1 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Save</button>
+        </div>`);
+      setTimeout(() => document.getElementById('trackerPerson')?.focus(), 40);
+    }
+
+    async function runRoomTrackerMutation(button, rpc, params, message) {
+      const client = initStaffAuthClient(), staffId = currentAuthStaffId, generation = sessionGeneration;
+      if (!client || !staffId || isLocked || !canUseRoomTrackers()) { showToast('Sign in to update Room Trackers.'); return; }
+      if (!button || button.disabled) return;
+      button.disabled = true;
+      try {
+        const { error } = await client.rpc(rpc, params);
+        if (error) throw error;
+        if (generation !== sessionGeneration || isLocked || staffId !== currentAuthStaffId) return;
+        if (document.getElementById(button.id) === button) closeModal();
+        const refreshed = await refreshRoomTrackers();
+        if (generation === sessionGeneration && !isLocked && staffId === currentAuthStaffId) {
+          showToast(refreshed ? message : `${message} Refresh failed; try again.`);
+        }
+      } catch (error) {
+        if (generation === sessionGeneration && !isLocked && staffId === currentAuthStaffId) {
+          showToast(`Could not save tracker: ${error?.message || 'Check your connection.'}`);
+        }
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    function saveRoomTrackerEntry(button) {
+      const name = document.getElementById('trackerPerson')?.value.trim() || '';
+      const dateInput = document.getElementById('trackerDate');
+      if (!name) { showToast('Choose or enter the name of the person who completed the work.'); return; }
+      if (dateInput && (!dateInput.value || dateInput.value > roomTrackerData.today)) { showToast('Choose a valid completion date, not in the future.'); return; }
+      runRoomTrackerMutation(button, 'save_room_tracker_entry', {
+        p_tracker_id: button.dataset.trackerId, p_room_id: button.dataset.roomId,
+        p_completed_by: name, p_completed_on: dateInput?.value || null, p_expected_cycle: button.dataset.cycle || null
+      }, 'Tracker entry saved.');
+    }
+
+    function openRoomTrackerManager() {
+      if (!isSuperuser() || !roomTrackerData) return;
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2"><h3 class="font-bold text-base">Manage Trackers</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close">&times;</button></div>
+        <p class="text-xs text-slate-600">Timers are optional. Automatic tickets are created when the timer expires.</p>
+        <div class="space-y-2">${roomTrackerData.trackers.map(tracker => `<div class="flex items-center justify-between gap-2 p-2 border rounded-lg">
+          <div class="min-w-0"><span class="font-bold text-sm">${esc(tracker.name)}</span><p class="text-xs text-slate-500">${tracker.interval_days ? `Every ${tracker.interval_days} days${tracker.auto_ticket ? ' · auto ticket on' : ''}` : 'No timer'}</p></div>
+          <div class="flex gap-2 shrink-0">
+            <button type="button" data-id="${esc(tracker.id)}" onclick="openRoomTrackerType(this.dataset.id)" class="px-2 py-2 border rounded-lg text-xs font-bold">Edit</button>
+            <button type="button" id="trackerDelete-${esc(tracker.id)}" data-id="${esc(tracker.id)}" onclick="deleteRoomTrackerType(this)" class="px-2 py-2 border border-red-300 text-red-800 rounded-lg text-xs font-bold">Delete</button>
+          </div></div>`).join('') || '<p class="text-xs text-slate-500">No trackers configured.</p>'}</div>
+        <button type="button" onclick="openRoomTrackerType()" class="w-full py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Add Tracker</button>`);
+    }
+
+    function openRoomTrackerType(id = '') {
+      if (!isSuperuser() || !roomTrackerData) return;
+      const tracker = id ? roomTrackerData.trackers.find(item => item.id === id) : null;
+      if (id && !tracker) { showToast('Tracker not found. Refresh and try again.'); return; }
+      openModal(`
+        <div class="flex items-center justify-between border-b pb-2"><h3 class="font-bold text-base">${tracker ? 'Edit' : 'Add'} Tracker</h3>
+          <button type="button" onclick="closeModal()" class="text-slate-400 text-xl px-2" aria-label="Close">&times;</button></div>
+        <label for="trackerTypeName" class="block text-xs font-bold">Tracker name</label>
+        <input id="trackerTypeName" maxlength="80" value="${esc(tracker?.name || '')}" class="w-full border rounded-lg px-3 py-2 text-sm" />
+        <label for="trackerTypeDays" class="block text-xs font-bold">Timer in days (optional)</label>
+        <input id="trackerTypeDays" type="number" min="1" max="36500" step="1" value="${esc(tracker?.interval_days || '')}" class="w-full border rounded-lg px-3 py-2 text-sm" />
+        <label class="flex gap-2 items-start text-xs"><input id="trackerTypeAuto" type="checkbox" ${tracker?.auto_ticket ? 'checked' : ''} />
+          Automatically create an unassigned maintenance ticket and notify Superusers when due.</label>
+        <p class="text-xs text-slate-500">Turning this on can create tickets for existing overdue entries.</p>
+        <div class="flex gap-2 pt-2 border-t"><button type="button" onclick="openRoomTrackerManager()" class="flex-1 py-2 rounded-xl border text-xs font-bold">Back</button>
+          <button id="trackerSaveType" type="button" data-id="${esc(id)}" onclick="saveRoomTrackerType(this)" class="flex-1 py-2 rounded-xl bg-sky-700 text-white text-xs font-bold">Save</button></div>`);
+    }
+
+    function saveRoomTrackerType(button) {
+      if (!isSuperuser()) return;
+      const name = document.getElementById('trackerTypeName')?.value.trim() || '';
+      const rawDays = document.getElementById('trackerTypeDays')?.value || '';
+      const days = rawDays ? Number(rawDays) : null;
+      const auto = Boolean(document.getElementById('trackerTypeAuto')?.checked);
+      if (!name || (rawDays && (!Number.isInteger(days) || days < 1 || days > 36500)) || (auto && !days)) {
+        showToast('Enter a name and a valid timer before enabling automatic tickets.'); return;
+      }
+      runRoomTrackerMutation(button, 'save_room_tracker_type', {
+        p_id: button.dataset.id || null, p_name: name, p_interval_days: days, p_auto_ticket: auto
+      }, 'Tracker saved.');
+    }
+
+    function deleteRoomTrackerType(button) {
+      if (!isSuperuser() || !roomTrackerData) return;
+      const tracker = roomTrackerData.trackers.find(item => item.id === button.dataset.id);
+      if (!tracker || !confirm(`Permanently delete "${tracker.name}" and all its room entries? Existing maintenance tickets will remain.`)) return;
+      runRoomTrackerMutation(button, 'delete_room_tracker_type', { p_id: tracker.id }, 'Tracker deleted.');
+    }
+
     function getDefaultScheduleWeek(weeks, today = new Date()) {
       const endOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
       let selected = null, latest = -Infinity;
@@ -6697,7 +6944,8 @@ function getMaintLocationKey(ticket) {
         el.classList.toggle('max-w-3xl', !wideEventsLayout);
       });
       const toolsWrap = document.getElementById('headerToolsWrap');
-      if (toolsWrap) toolsWrap.classList.toggle('hidden', !(isSuperuser(user) || (canManageBoardAssignments(user) && ((canUseHousekeepingOps(user) && state.workspaceMode === 'housekeeping') || (state.workspaceMode === 'front_desk' && state.activeTab === 'fd_hk')))));
+      if (toolsWrap) toolsWrap.classList.toggle('hidden', !(canUseRoomTrackers(user) || (canManageBoardAssignments(user) && ((canUseHousekeepingOps(user) && state.workspaceMode === 'housekeeping') || (state.workspaceMode === 'front_desk' && state.activeTab === 'fd_hk')))));
+      document.getElementById('roomTrackersButton')?.classList.toggle('hidden', !canUseRoomTrackers(user));
       const sub = document.getElementById('headerSubtitle');
       if (sub) {
         sub.textContent = `${user.name} · ${user.role} · ${todayDateString()}`;
@@ -6731,6 +6979,10 @@ function getMaintLocationKey(ticket) {
       if (state.workspaceMode === 'schedule') {
         const week = getActiveScheduleWeek();
         bar.innerHTML = `<span class="text-indigo-300 font-semibold">Schedule · Sun ${esc(week?.weekStartDate || '')}</span><span class="text-slate-300">${isSuperuser(user) ? 'Superuser Edit' : 'View Only'}</span>`;
+        return;
+      }
+      if (state.workspaceMode === 'room_trackers') {
+        bar.innerHTML = `<span class="text-sky-300 font-semibold">Room Trackers</span><span class="text-slate-300">${esc(user.role)}</span>`;
         return;
       }
       if (state.workspaceMode === 'property') {
@@ -6952,6 +7204,10 @@ function getMaintLocationKey(ticket) {
       renderLockScreen();
       if (isLocked) return;
       const user = getCurrentUser(), main = document.getElementById('appMain');
+      if ((state.workspaceMode === 'room_trackers' || state.activeTab === 'room_trackers') && !canUseRoomTrackers(user)) {
+        state.workspaceMode = 'hub'; state.activeTab = 'dashboard';
+        roomTrackerRequest++; roomTrackerData = null; roomTrackerError = ''; roomTrackerLoading = false;
+      }
       const wideEventsLayout = state.workspaceMode === 'events' && canUseEvents(user);
       if (main) {
         main.classList.toggle('max-w-7xl', wideEventsLayout);
@@ -6965,6 +7221,10 @@ function getMaintLocationKey(ticket) {
         else main.innerHTML = renderEventsView();
       }
       else if (state.workspaceMode === 'schedule' || state.activeTab === 'schedule') main.innerHTML = renderScheduleView();
+      else if (state.workspaceMode === 'room_trackers' || state.activeTab === 'room_trackers') {
+        if (canUseRoomTrackers(user)) main.innerHTML = renderRoomTrackersView();
+        else { state.workspaceMode = 'hub'; state.activeTab = 'dashboard'; main.innerHTML = renderDashboardView(); }
+      }
       else if (state.workspaceMode === 'property' || state.activeTab === 'manage_property') main.innerHTML = isSuperuser(user) ? renderManagePropertyView() : renderDashboardView();
       else if (state.workspaceMode === 'front_desk' || isFrontDeskTab(state.activeTab)) {
         if (!canUseFrontDeskDispatch(user)) { state.workspaceMode = 'hub'; state.activeTab = 'dashboard'; main.innerHTML = renderDashboardView(); }
