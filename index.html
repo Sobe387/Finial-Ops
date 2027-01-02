@@ -179,18 +179,16 @@
       ['stayover_completed', 'Stayover completed (O/C)'],
       ['stayover_dnd', 'Stayover DND'],
       ['stayover_ns', 'Stayover N/S'],
-      ['room_due', 'Turnover DUE'],
       ['room_vd', 'Turnover V/D (guest out)'],
-      ['room_stripped', 'Turnover Stripped (guest out)'],
-      ['room_beds_made', 'Turnover Bed/s Made (guest out)'],
-      ['room_occ', 'Turnover OCC (still occupied)'],
       ['room_vc', 'Turnover V/C'],
       ['room_vi', 'Turnover V/I'],
-      ['room_arc', 'Turnover ARC'],
       ['room_lco', 'Turnover LCO'],
-      ['room_dnd', 'Turnover DND'],
-      ['room_ooo', 'Room OOO changes'],
-      ['room_rolled', 'Room Rolled changes'],
+      ['room_lco_due', 'LCO reminder'],
+      ['room_ooo', 'Room marked OOO'],
+      ['room_rolled', 'Room marked Rolled'],
+      ['room_rejected', 'Inspection rejected'],
+      ['room_vip', 'Room marked VIP'],
+      ['room_section', 'Turnover / stayover change'],
       ['maintenance_assignment', 'Maintenance ticket assigned'],
       ['maintenance_updated', 'Maintenance ticket updated'],
       ['maintenance_completed', 'Maintenance ticket completed'],
@@ -766,7 +764,7 @@
               <span>${esc(new Date(item.created_at).toLocaleString())}</span>
               ${item.read_at ? '<span>Read</span>' : `<button type="button" data-notification-id="${esc(item.id)}" onclick="markNotificationRead(this.dataset.notificationId)" class="font-bold text-sky-700">Mark read</button>`}
             </div>
-            ${['maintenance_assignment', 'room_tracker_due'].includes(item.kind) ? `<button type="button" data-ticket-id="${esc(item.resource_id)}" data-kind="${esc(item.kind)}" onclick="openTicketFromNotification(this.dataset.ticketId, this.dataset.kind)" class="mt-2 text-xs font-bold text-sky-700">Open ticket</button>` : ''}
+            ${canUseMaintenanceOps() && ['maintenance_assignment', 'room_tracker_due'].includes(item.kind) ? `<button type="button" data-ticket-id="${esc(item.resource_id)}" data-kind="${esc(item.kind)}" onclick="openTicketFromNotification(this.dataset.ticketId, this.dataset.kind)" class="mt-2 text-xs font-bold text-sky-700">Open ticket</button>` : ''}
           </div>`).join('')}</div>` : `<p class="text-sm text-slate-500">${notificationError ? 'Notifications could not be loaded.' : 'No notifications yet.'}</p>`}
       `);
     }
@@ -832,8 +830,7 @@
       const generation = notificationGeneration;
       await syncMaintOpenTickets();
       if (generation !== notificationGeneration || isLocked || state.workspaceMode !== 'maintenance' || state.activeTab !== 'maint_mine') return;
-      const ticket = (state.maintOpenTickets || []).find(item => item.id === id && item.status !== 'Completed'
-        && (item.assignedTo === currentAuthStaffId || isSuperuser()));
+      const ticket = (state.maintOpenTickets || []).find(item => item.id === id && item.status !== 'Completed');
       if (!ticket) { showToast('This ticket is no longer available.'); return; }
       if (ticket.assignedTo !== currentAuthStaffId) setTab('maint_today');
       expandedMaintIds.add(id);
@@ -3416,14 +3413,6 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         patchAssignmentRow(a, patch); render(); return;
       }
       if (clickedStatus === 'LCO') {
-        if (a.status === 'LCO') {
-          snapshotBeforeChange(a);
-          a.status = null;
-          a.lcoTime = '';
-          patchAssignmentRow(a, { status: null, lco_time: '', prev_snapshot: buildPrevSnapshotPayload(a) });
-          render();
-          return;
-        }
         openLCOModal(assignmentId);
         return;
       }
@@ -4000,16 +3989,29 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         </div>
         <div class="flex gap-2 pt-2">
           <button type="button" onclick="closeModal()" class="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancel</button>
+          ${a.status === 'LCO' ? `<button type="button" onclick="removeLCO('${a.id}')" class="flex-1 py-2.5 rounded-xl border border-red-300 text-red-700 text-xs font-bold">Remove LCO</button>` : ''}
           <button type="button" onclick="confirmCustomLCO('${a.id}')" class="flex-1 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold">Apply LCO</button>
         </div>
       `);
     }
 
     function selectQuickLCO(id, t) { closeModal(); applyDirectStatus(id, 'LCO', { lcoTime: t }); }
+    function removeLCO(id) {
+      const a = state.assignments.find(item => item.id === id);
+      if (!a || a.status !== 'LCO') return;
+      snapshotBeforeChange(a);
+      a.status = null;
+      a.lcoTime = '';
+      patchAssignmentRow(a, { status: null, lco_time: '', prev_snapshot: buildPrevSnapshotPayload(a) });
+      closeModal();
+      render();
+    }
+
     function confirmCustomLCO(id) {
       const t = document.getElementById('lcoCustomInput')?.value.trim();
-      if (!t) { alert('Please choose or enter a check-out time.'); return; }
-      closeModal(); applyDirectStatus(id, 'LCO', { lcoTime: t });
+      const match = t?.match(/^(0?[1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)$/i);
+      if (!match) { alert('Enter a valid check-out time, such as 3:30 PM.'); return; }
+      closeModal(); applyDirectStatus(id, 'LCO', { lcoTime: `${Number(match[1])}:${match[2]} ${match[3].toUpperCase()}` });
     }
 
     function openAssignRoomModal(batch = false) {
@@ -4127,7 +4129,7 @@ function getActiveUsers() { const a = state.users.filter(u => u.active !== false
         const duplicate = state.assignments.find(a => !a.deletedAt && selectedKeys.has(roomKey(getRoom(a.roomId))));
         if (duplicate) { showToast(`Room ${getRoom(duplicate.roomId)?.number || ''} already has an assignment.`); return; }
         const boardEpoch = Number(state.boardEpoch) || 1;
-        const client = initSupabaseClient();
+        const client = initStaffAuthClient();
         if (client) {
           const matchingRoomIds = state.rooms
             .filter(r => !r.deletedAt && selectedKeys.has(roomKey(r)))
