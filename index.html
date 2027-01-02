@@ -7082,6 +7082,51 @@ function getMaintLocationKey(ticket) {
       overlay.classList.remove('hidden');
     }
 
+    function getMaintenanceSearchContent(mode) {
+      const pending = mode === 'pending';
+      const q = (pending ? maintPendingSearch : maintCompletedSearch).trim().toLowerCase();
+      const tickets = (pending ? state.maintOpenTickets || [] : state.maintCompletedTickets || [])
+        .filter(t => pending ? t.status !== 'Completed' : t.status === 'Completed')
+        .filter(t => {
+          if (!q) return true;
+          const loc = getMaintLocationDisplay(t);
+          const fields = pending
+            ? [loc.primary, loc.secondary, t.title, t.description, t.ticketNumber]
+            : [loc.primary, loc.secondary, t.title, t.completionNote, t.completedBy];
+          return fields.some(value => String(value || '').toLowerCase().includes(q));
+        });
+      if (!pending) {
+        tickets.sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
+      }
+      const groupsMap = new Map();
+      tickets.forEach(t => {
+        const key = getMaintLocationKey(t);
+        if (!groupsMap.has(key)) groupsMap.set(key, { key, sample: t, tickets: [] });
+        groupsMap.get(key).tickets.push(t);
+      });
+      const groups = Array.from(groupsMap.values()).sort((a, b) =>
+        getMaintLocationDisplay(a.sample).primary.localeCompare(getMaintLocationDisplay(b.sample).primary, undefined, { numeric: true, sensitivity: 'base' }));
+      const summary = pending
+        ? `${tickets.length} open ticket${tickets.length === 1 ? '' : 's'} across ${groups.length} location${groups.length === 1 ? '' : 's'}`
+        : `Showing ${tickets.length} completed ticket${tickets.length === 1 ? '' : 's'}`;
+      const empty = pending ? 'No pending maintenance tickets found.' : 'No completed maintenance tickets yet.';
+      const results = groups.length
+        ? `<div class="space-y-2">${groups.map(g => renderMaintLocationRibbon(g, mode, pending ? g.tickets.filter(isMaintTicketUrgent).length : 0)).join('')}</div>`
+        : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">${empty}</div>`;
+      return { summary, results };
+    }
+
+    function updateMaintenanceSearch(mode, value) {
+      if (mode === 'pending') maintPendingSearch = value;
+      else maintCompletedSearch = value;
+      const content = getMaintenanceSearchContent(mode);
+      const prefix = mode === 'pending' ? 'maintPendingSearch' : 'maintCompletedSearch';
+      const count = document.getElementById(`${prefix}Count`);
+      const results = document.getElementById(`${prefix}Results`);
+      if (count) count.textContent = content.summary;
+      if (results) results.innerHTML = content.results;
+    }
+
     function renderMaintenanceView() {
       const user = getCurrentUser();
       if (!canUseMaintenanceOps(user) && !canUseFrontDeskDispatch(user)) return renderDashboardView();
@@ -7126,29 +7171,15 @@ function getMaintLocationKey(ticket) {
       }
 
       if (tab === 'maint_pending') {
-        const q = maintPendingSearch.trim().toLowerCase();
-        const openAll = (state.maintOpenTickets || []).filter(t => {
-          if (t.status === 'Completed') return false;
-          if (!q) return true;
-          const loc = getMaintLocationDisplay(t);
-          return [loc.primary, loc.secondary, t.title, t.description, t.ticketNumber].some(v => String(v || '').toLowerCase().includes(q));
-        });
-        const groupsMap = new Map();
-        openAll.forEach(t => {
-          const key = getMaintLocationKey(t);
-          if (!groupsMap.has(key)) groupsMap.set(key, { key, sample: t, tickets: [] });
-          groupsMap.get(key).tickets.push(t);
-        });
-        const groups = Array.from(groupsMap.values()).sort((a, b) =>
-          getMaintLocationDisplay(a.sample).primary.localeCompare(getMaintLocationDisplay(b.sample).primary, undefined, { numeric: true, sensitivity: 'base' }));
+        const content = getMaintenanceSearchContent('pending');
         return `
           <div class="space-y-3">
             <div class="flex items-center justify-between gap-2">
-              <div><h2 class="text-base font-extrabold text-slate-900">Pending Maintenance by Location</h2><p class="text-xs text-slate-500">${openAll.length} open ticket${openAll.length === 1 ? '' : 's'} across ${groups.length} location${groups.length === 1 ? '' : 's'}</p></div>
+              <div><h2 class="text-base font-extrabold text-slate-900">Pending Maintenance by Location</h2><p id="maintPendingSearchCount" class="text-xs text-slate-500">${content.summary}</p></div>
               <button type="button" onclick="openCreateMaintTicketModal()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs">+ New Ticket</button>
             </div>
-            <input type="search" value="${esc(maintPendingSearch)}" oninput="maintPendingSearch = this.value; render();" placeholder="Filter by room, location, or issue..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
-            ${groups.length ? `<div class="space-y-2">${groups.map(g => renderMaintLocationRibbon(g, 'pending', g.tickets.filter(isMaintTicketUrgent).length)).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No pending maintenance tickets found.</div>`}
+            <input type="search" value="${esc(maintPendingSearch)}" oninput="updateMaintenanceSearch('pending', this.value)" placeholder="Filter by room, location, or issue..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            <div id="maintPendingSearchResults">${content.results}</div>
           </div>`;
       }
 
@@ -7176,31 +7207,15 @@ function getMaintLocationKey(ticket) {
       }
 
       if (tab === 'maint_completed') {
-        const q = maintCompletedSearch.trim().toLowerCase();
-        const compList = (state.maintCompletedTickets || [])
-          .filter(t => t.status === 'Completed')
-          .filter(t => {
-            if (!q) return true;
-            const loc = getMaintLocationDisplay(t);
-            return [loc.primary, loc.secondary, t.title, t.completionNote, t.completedBy].some(v => String(v || '').toLowerCase().includes(q));
-          })
-          .sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')));
-        const completedGroupsMap = new Map();
-        compList.forEach(t => {
-          const key = getMaintLocationKey(t);
-          if (!completedGroupsMap.has(key)) completedGroupsMap.set(key, { key, sample: t, tickets: [] });
-          completedGroupsMap.get(key).tickets.push(t);
-        });
-        const completedGroups = Array.from(completedGroupsMap.values()).sort((a, b) =>
-          getMaintLocationDisplay(a.sample).primary.localeCompare(getMaintLocationDisplay(b.sample).primary, undefined, { numeric: true, sensitivity: 'base' }));
+        const content = getMaintenanceSearchContent('completed');
         return `
           <div class="space-y-3">
             <div class="flex items-center justify-between gap-2">
-              <div><h2 class="text-base font-extrabold text-slate-900">Completed Maintenance</h2><p class="text-xs text-slate-500">Showing ${compList.length} completed ticket${compList.length === 1 ? '' : 's'}</p></div>
+              <div><h2 class="text-base font-extrabold text-slate-900">Completed Maintenance</h2><p id="maintCompletedSearchCount" class="text-xs text-slate-500">${content.summary}</p></div>
               <button type="button" onclick="openCreateMaintTicketModal()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold shadow-xs">+ New Ticket</button>
             </div>
-            <input type="search" value="${esc(maintCompletedSearch)}" oninput="maintCompletedSearch = this.value; render();" placeholder="Search completed room, issue, or technician..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
-            ${completedGroups.length ? `<div class="space-y-2">${completedGroups.map(g => renderMaintLocationRibbon(g, 'completed')).join('')}</div>` : `<div class="bg-white border border-dashed border-slate-300 rounded-xl p-6 text-center text-xs text-slate-400">No completed maintenance tickets yet.</div>`}
+            <input type="search" value="${esc(maintCompletedSearch)}" oninput="updateMaintenanceSearch('completed', this.value)" placeholder="Search completed room, issue, or technician..." class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500" />
+            <div id="maintCompletedSearchResults">${content.results}</div>
             ${state.maintCompletedHasMore ? `<button type="button" onclick="syncMaintCompletedTickets(true).then(() => render())" class="w-full py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-xs font-bold text-slate-700">Load Older Completed Tickets</button>` : ''}
           </div>`;
       }
